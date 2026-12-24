@@ -292,7 +292,7 @@ fn side_done(mut s: State) -> bool needs { plat.mac.Native } {
 
 /// Starts writing the index, a slice at a time.
 pub fn save(mut s: State) {
-    if !s.keep_index || !s.live || !(s.phase is .Ready) { return }
+    if !s.keep_index || !(s.phase is .Ready) { return }
     s.saving = std.bytes.Bytes.new()
     let stamp = s.stamp
     stamp.taken = s.now

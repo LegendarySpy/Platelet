@@ -1,0 +1,110 @@
+/// Folders that trip scanners up, made with the system's own tools.
+namespace plat.scan_tests
+
+fn sh(line: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/bin/sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, line)
+    let _ = std.sys.Process.run_status(cmd)?
+}
+
+fn node_at(t: bdu.Tree, path: str) -> bdu.Node { t.nodes[plat.at(plat.find(t, std.bytes.of_str(path)) ?? bdu.ROOT_ID)] }
+
+test "an empty folder is a tree of one" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+        let tmp = std.test.TempDir.with_prefix("plat")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let t = plat.tree_tests.scan(root)
+        assert plat.kids(t, bdu.ROOT_ID).len() == 0
+        assert t.error_count == 0
+        let l = plat.lay_out(t, plat.Place { node: bdu.ROOT_ID }, .None, 800.0, 600.0)
+        assert l.cells.is_empty()
+        assert l.hit(10.0, 10.0) is .None
+    }
+}
+
+test "folders nested past the longest path are all found" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+        let tmp = std.test.TempDir.with_prefix("plat")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        // 400 levels of 9 bytes is over three times PATH_MAX.
+        sh("cd '$root' && perl -e 'for (1..400) { mkdir \"level-xyz\" or die; chdir \"level-xyz\" or die } open F, \">end.txt\"; print F \"x\" x 9000'")?
+        let t = plat.tree_tests.scan(root)
+        assert t.dir_count == 401
+        assert t.file_count == 1
+        assert t.error_count == 0
+        assert plat.tree_tests.sound(t)
+        assert plat.lay_out(t, plat.Place { node: bdu.ROOT_ID }, .None, 800.0, 600.0).cells.len() > 0
+        sh("cd '$root' && perl -MFile::Path=remove_tree -e 'remove_tree(\"level-xyz\")' ; rm -rf '$root/level-xyz'")?
+    }
+}
+
+test "a folder that may not be read is counted and does not stop the rest" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+        let tmp = std.test.TempDir.with_prefix("plat")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        sh("cd '$root' && mkdir open shut && head -c 20000 /dev/zero > open/a && head -c 20000 /dev/zero > shut/b && chmod 000 shut")?
+        let t = plat.tree_tests.scan(root)
+        sh("chmod 700 '$root/shut'")?
+        assert t.error_count == 1
+        assert node_at(t, "$root/open/a").asize == 20_000
+        assert plat.find(t, std.bytes.of_str("$root/shut")) is .Some(_)
+        assert plat.find(t, std.bytes.of_str("$root/shut/b")) is .None
+    }
+}
+
+test "sparse files take the space they use, and copies on the disk count in full" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+        let tmp = std.test.TempDir.with_prefix("plat")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        sh("cd '$root' && mkfile -n 3g sparse.img && head -c 500000 /dev/urandom > one && cp -c one two && mkfifo pipe && ln -s nowhere broken")?
+        let t = plat.tree_tests.scan(root)
+        let sparse = node_at(t, "$root/sparse.img")
+        assert sparse.asize == 3_221_225_472
+        assert sparse.dsize < 1_000_000
+        // macOS reports each clone's blocks as its own; what they share is not knowable per file.
+        assert node_at(t, "$root/two").dsize == node_at(t, "$root/one").dsize
+        assert t.symlink_count == 1
+        assert plat.tree_tests.sound(t)
+    }
+}
+
+test "a skipped folder is stayed out of, whatever its name holds" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+        let tmp = std.test.TempDir.with_prefix("plat")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        sh("cd '$root' && mkdir -p 'a [1]*' keep && head -c 9000 /dev/zero > 'a [1]*/x' && head -c 9000 /dev/zero > keep/y")?
+        let t = plat.tree_tests.scan_past(root, ["$root/a [1]*"], 1)
+        assert plat.find(t, std.bytes.of_str("$root/a [1]*/x")) is .None
+        assert plat.find(t, std.bytes.of_str("$root/keep/y")) is .Some(_)
+    }
+}
+
+test "a scan nobody wants any more stops" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+        let tmp = std.test.TempDir.with_prefix("plat")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        sh("cd '$root' && mkdir -p a/b && touch a/b/c")?
+        assert plat.tree_tests.scan_past(root, [], 2).file_count == 0
+    }
+}
+
+test "search finds matches inside matched folders and counts their size once" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+        let tmp = std.test.TempDir.with_prefix("plat")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        sh("cd '$root' && mkdir Movies && head -c 40000 /dev/zero > Movies/a.mov && head -c 9000 /dev/zero > b.txt")?
+        let t = plat.tree_tests.scan(root)
+        let m = plat.search(t, plat.Query { text: "mov" }, 0)
+        assert m.count == 2
+        assert m.bytes == node_at(t, "$root/Movies").dsize
+        assert plat.search(t, plat.Query { text: ".MOV" }, 0).count == 1
+    }
+}

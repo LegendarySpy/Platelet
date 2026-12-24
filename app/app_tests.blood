@@ -1,0 +1,219 @@
+/// The app without a window: messages in, state out, over folders made for the purpose.
+namespace plat.app_tests
+
+fn sh(line: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/bin/sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, line)
+    let _ = std.sys.Process.run_status(cmd)?
+}
+
+/// Runs whatever the state has asked its scanners for, and gives it the answers, until it is done.
+fn settle(mut s: plat.app.State) needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys, plat.mac.Native } {
+    while !s.to_scan.is_empty() || !s.to_look.is_empty() {
+        let scan = move s.to_scan
+        let look = move s.to_look
+        s.to_scan = []
+        s.to_look = []
+        s.scanned = run(move scan, s.gen)
+        s.looked = run(move look, s.side_gen)
+        let _ = plat.app.take_found(mut s)
+        let _ = plat.app.take_side(mut s)
+    }
+    plat.app.arrange(mut s)
+    plat.app.list_rows(mut s)
+}
+
+fn run(move jobs: Vec<plat.Job>, gen: u32) -> Vec<plat.Found> needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys } {
+    let l = plat.app.Lane.new()
+    l.give(gen, mut jobs)
+    let _ = l.jobs.send(plat.Job.Quit)
+    plat.run_scanner(l.jobs, l.found, l.newest, -1)
+    let out: Vec<plat.Found> = []
+    l.take(mut out)
+    l.close()
+    out
+}
+
+fn open(root: str, support: str) -> plat.app.State needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys, plat.mac.Native, std.sys.Fs, std.sys.Clock } {
+    let s = plat.app.fresh_state(false, "/nobody", support, -1)
+    plat.app.show_root(mut s, plat.app.bytes_of(root))
+    settle(mut s)
+    s
+}
+
+fn send(mut s: plat.app.State, move m: plat.app.Msg) needs { plat.mac.Native, std.sys.Fs, std.sys.Clock } {
+    plat.app.update(mut s, move m, mut ui.Cmds.new<plat.app.Msg>())
+}
+
+fn pick(mut s: plat.app.State, path: str) needs { plat.mac.Native } {
+    if plat.find(s.g.tree, std.bytes.of_str(path)) is .Some(node) { plat.app.select(mut s, .Some(plat.Place { node })) }
+}
+
+fn here(s: plat.app.State) -> str { plat.app.text_of(s.path_of(s.place.node)) }
+fn chosen(s: plat.app.State) -> str { match s.picked() { .Some(id) => plat.app.text_of(s.path_of(id)), .None => "" } }
+
+const MAKE: str = "mkdir -p a/deep/er b && head -c 90000 /dev/zero > a/deep/er/big.mov && head -c 40000 /dev/zero > a/deep/two.txt && head -c 30000 /dev/zero > b/three.zip"
+
+test "going in, back, forward and up, and the sidebar follows" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.mac.Native } {
+        let tmp = std.test.TempDir.with_prefix("plat")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        sh("mkdir '$root/x' && cd '$root/x' && $MAKE")?
+        let top = "$root/x"
+        let s = open(top, "$root/none")
+        assert s.phase is .Ready
+        assert here(s) == top
+        pick(mut s, "$top/a")
+        send(mut s, .Do(.ZoomIn))
+        pick(mut s, "$top/a/deep")
+        send(mut s, .Do(.ZoomIn))
+        assert here(s) == "$top/a/deep"
+        send(mut s, .Do(.Back))
+        assert here(s) == "$top/a"
+        send(mut s, .Do(.Forward))
+        assert here(s) == "$top/a/deep"
+        send(mut s, .Do(.Up))
+        assert here(s) == "$top/a"
+        assert chosen(s) == "$top/a/deep"
+        send(mut s, .Do(.Up))
+        send(mut s, .Do(.Up))
+        assert here(s) == top
+        pick(mut s, "$top/a/deep/er/big.mov")
+        assert plat.app.row_of(s) is .Some(_)
+    }
+}
+
+test "what is shown and selected survives a new scan and changed folders" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.mac.Native } {
+        let tmp = std.test.TempDir.with_prefix("plat")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        sh("mkdir '$root/x' && cd '$root/x' && $MAKE")?
+        let top = "$root/x"
+        let s = open(top, "$root/none")
+        pick(mut s, "$top/a")
+        send(mut s, .Do(.ZoomIn))
+        pick(mut s, "$top/a/deep/two.txt")
+        sh("cd '$top' && head -c 500000 /dev/zero > a/deep/two.txt && mkdir aa && head -c 9000 /dev/zero > aa/new")?
+        s.changed.insert(std.bytes.of_str("$top/a/deep"), false)
+        s.changed.insert(std.bytes.of_str(top), false)
+        plat.app.apply_changes(mut s)
+        settle(mut s)
+        assert here(s) == "$top/a"
+        assert chosen(s) == "$top/a/deep/two.txt"
+        assert s.g.tree.nodes[plat.at(s.picked().get()?)].asize == 500_000
+        assert plat.find(s.g.tree, std.bytes.of_str("$top/aa/new")) is .Some(_)
+        plat.app.start_scan(mut s)
+        settle(mut s)
+        assert here(s) == "$top/a"
+        assert chosen(s) == "$top/a/deep/two.txt"
+        sh("rm -r '$top/a'")?
+        plat.app.start_scan(mut s)
+        settle(mut s)
+        assert here(s) == top
+        assert chosen(s) == ""
+    }
+}
+
+test "an item goes to the Trash, leaves the map, and comes back" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.mac.Native } {
+        // Temporary folders are macOS's own ground, where the app refuses to trash anything.
+        let home = std.sys.Env.var("HOME") ?? ""
+        let top = "$home/Library/Caches/plat-test-${std.perf.now_ns()}"
+        sh("mkdir -p '$top' && cd '$top' && $MAKE")?
+        let s = open(top, "$top/none")
+        let before = s.g.tree.nodes[0].dsize
+        let path = plat.app.bytes_of("$top/b/three.zip")
+        let want = plat.mac.identity(path.view_of()).get()?
+        pick(mut s, "$top/b/three.zip")
+        plat.app.do_trash(mut s, path, want)
+        assert plat.mac.identity(path.view_of()) is .None
+        assert plat.find(s.g.tree, path.view_of()) is .None
+        assert s.g.tree.nodes[0].dsize < before
+        assert chosen(s) == ""
+        send(mut s, .Do(.PutBack))
+        settle(mut s)
+        let back = plat.mac.identity(path.view_of()) is .Some(_)
+        let shown = plat.find(s.g.tree, path.view_of()) is .Some(_)
+        sh("rm -rf '$top'")?
+        assert back
+        assert shown
+    }
+}
+
+test "what macOS needs is refused, itself or inside a folder" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.mac.Native } {
+        let tmp = std.test.TempDir.with_prefix("plat")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        sh("cd '$root' && $MAKE")?
+        let s = open(root, "$root/none")
+        pick(mut s, "$root/b/three.zip")
+        assert s.trash_refusal(s.picked().get()?) != ""
+        assert !s.can(.Trash)
+        assert s.trash_refusal(bdu.ROOT_ID) != ""
+        plat.app.trash_picked(mut s)
+        assert s.tasks.is_empty() && s.task is .None
+        assert plat.mac.identity(std.bytes.of_str("$root/b/three.zip")) is .Some(_)
+    }
+}
+
+test "a saved place opens again, and a damaged save means a new scan" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.mac.Native } {
+        let tmp = std.test.TempDir.with_prefix("plat")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let index = "$root/index"
+        sh("mkdir '$root/x' '$index' && cd '$root/x' && $MAKE")?
+        let s = open("$root/x", index)
+        plat.app.leave(mut s)
+        let bytes = s.g.tree.nodes[0].dsize
+        let file = plat.app.index_path(s, s.root)
+        assert std.sys.Fs.exists(file)?
+
+        let again = plat.app.fresh_state(false, "/nobody", index, -1)
+        plat.app.show_root(mut again, plat.app.bytes_of("$root/x"))
+        assert again.phase is .Refreshing
+        assert again.g.tree.nodes[0].dsize == bytes
+
+        sh("printf 'not an index' > '$file'")?
+        let third = plat.app.fresh_state(false, "/nobody", index, -1)
+        plat.app.show_root(mut third, plat.app.bytes_of("$root/x"))
+        assert third.phase is .Filling
+        settle(mut third)
+        assert third.g.tree.nodes[0].dsize == bytes
+
+        sh("touch '$index/mine.txt'")?
+        plat.app.forget(mut third)
+        assert !std.sys.Fs.exists(file)?
+        assert std.sys.Fs.exists("$index/mine.txt")?
+    }
+}
+
+test "stopping keeps what was found and says it is not all" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.mac.Native } {
+        let tmp = std.test.TempDir.with_prefix("plat")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        sh("cd '$root' && $MAKE")?
+        let s = plat.app.fresh_state(false, "/nobody", "$root/none", -1)
+        plat.app.show_root(mut s, plat.app.bytes_of(root))
+        send(mut s, .Do(.Stop))
+        assert s.phase is .Partial
+        assert s.trash_refusal(bdu.ROOT_ID) != ""
+        send(mut s, .Do(.Rescan))
+        assert s.phase is .Filling
+        settle(mut s)
+        assert s.phase is .Ready
+    }
+}
+
+test "labels are cut to their room" {
+    assert plat.app.shorten("Movies", 11.0, true, 200.0) == "Movies"
+    let cut = plat.app.shorten("A very long file name indeed.mov", 11.0, true, 60.0)
+    assert cut.ends_with("\u{2026}")
+    assert plat.app.width(cut, 11.0, true) <= 60.0
+    assert plat.app.shorten("Movies", 11.0, true, 8.0) == ""
+}

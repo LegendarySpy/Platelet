@@ -1,15 +1,18 @@
 namespace plat.tree_tests
 
 /// A finished scan of `path`, run the way the window runs one.
-pub fn scan(path: str) -> bdu.Tree needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys } {
+pub fn scan(path: str) -> bdu.Tree needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys } { scan_past(path, [], 1) }
+
+/// The same, staying out of `skip`. With `newest` other than 1 the scan is out of date before it starts.
+pub fn scan_past(path: str, skip: Vec<str>, newest: u32) -> bdu.Tree needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys } {
     let jobs = std.sync.Channel.new<plat.Job>(0)
     let out = std.sync.Channel.new<plat.Found>(0)
-    let newest = std.sync.Atomic.new<u32>(1)
+    let current = std.sync.Atomic.new<u32>(newest)
     let raw = std.bytes.Bytes.new()
     raw.push_str(path)
-    let _ = jobs.send(plat.Job.Tree { gen: 1, path: raw, skip: [], cross: false })
+    let _ = jobs.send(plat.Job.Tree { gen: 1, path: raw, skip: skip.clone(), cross: false })
     let _ = jobs.send(plat.Job.Quit)
-    plat.run_scanner(jobs, out, newest, -1)
+    plat.run_scanner(jobs, out, current, -1)
     let g = plat.Growing { tree: bdu.Tree.new("", "", 0, 0, 0, 0), tickets: [bdu.ROOT_ID] }
     while out.try_recv() is .Ok(f) {
         match move f {

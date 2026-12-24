@@ -30,11 +30,14 @@ pub struct Step { pub sinks: Vec<bdu.TreeSink>, pub tickets: u32 }
 /// One folder read again. `gone` when it could not be opened any more.
 pub struct Listing { pub node: bdu.NodeId, pub path: std.bytes.Bytes, pub sink: bdu.TreeSink, pub gone: bool }
 
-/// `path/` patterns the walk must not enter. Glob characters in a mount point's name match any
-/// one character, so an odd name still excludes itself.
-priv fn skip_globs(skip: Vec<str>) -> Vec<walk.Glob> {
+/// Patterns for the folders in `skip` that are below `root`, which is what the walker matches
+/// against. Glob characters in a name match any one character, so an odd name still excludes itself.
+priv fn skip_globs(root: str, skip: Vec<str>) -> Vec<walk.Glob> {
     let out: Vec<walk.Glob> = []
-    for p in skip {
+    let cut = if root == "/" { 0 } else { root.len() }
+    for whole in skip {
+        if !under(whole, root) || whole.len() <= cut { continue }
+        let p = whole[cut..]
         let pat = ""
         for ch in p.chars() {
             if ch == '*' || ch == '?' || ch == '[' || ch == ']' || ch == '{' || ch == '}' || ch == '\\' || ch == '!' { pat.push("?") } else { pat.push_char(ch) }
@@ -119,7 +122,7 @@ pub fn run_scanner(jobs: std.sync.Channel<Job>, out: std.sync.Channel<Found>, ne
             .Tree { gen, path, skip, cross } => {
                 let opts = bdu.ScanOpts.default()
                 opts.one_file_system = !cross
-                opts.excludes = skip_globs(skip)
+                opts.excludes = skip_globs(std.text.from_utf8_lossy(path.view_of()), skip)
                 let (tree, sc) = bdu.Scanner.start_bytes(path.view_of(), move opts)
                 let _ = out.send(Found.Begin { gen, tree })
                 wake(wake_fd)
