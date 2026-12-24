@@ -3,6 +3,8 @@ namespace plat.app
 
 pub const BAR_H: f32 = 52.0
 pub const FOOT_H: f32 = 28.0
+/// The place to drop things for the Trash, over the bottom of the window.
+pub const DROP_H: f32 = 56.0
 pub const ROW_H: f32 = 24.0
 pub const INFO_W: f32 = 236.0
 pub const LEGEND_H: f32 = 26.0
@@ -105,6 +107,8 @@ pub struct State {
     /// Moves on every change to the tree.
     pub tree_rev: u64 = 1
     pub arranged_ns: u64 = 0
+    /// Part of the tree changed, so the next layout is reached by moving there.
+    pub glide: bool = false
 
     pub side_gen: u32 = 0
     pub tasks: Vec<Task> = []
@@ -141,6 +145,8 @@ pub struct State {
     pub matches: Option<plat.Matches> = .None
     pub isolate: bool = false
 
+    /// Where a menu opens once what it is about has been drawn selected.
+    pub menu_at: Option<(f32, f32)> = .None
     pub ask: Ask = .Nothing
     pub ask_id: u64 = 0
     pub trashed: Vec<Trashed> = []

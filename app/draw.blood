@@ -27,7 +27,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         }
     }
     v.key(.Escape, ui.Mods {}, .Escape)
+    // The toolkit keeps the Edit menu's shortcuts for its fields, so these are asked for here.
     v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .Do(.Find))
+    v.key(.Char { ch: 'f' }, ui.Mods { cmd: true, shift: true }, .Do(.Isolate))
 }
 
 /// A toolbar button that is only a symbol until the pointer is over it.
@@ -141,6 +143,7 @@ fn icon_button(s: State, mut v: ui.View<Msg>, key: str, symbol: str, label: str,
 fn treemap(s: State, area: ui.Rect, mut v: ui.View<Msg>) {
     let moving = v.spring("zoom", s.map.zoom.to_f32(), ui.motion.SNAP)
     let t = 1.0 - (s.map.zoom.to_f32() - moving)
+    let gliding = 1.0 - (s.map.slide.to_f32() - v.spring("slide", s.map.slide.to_f32(), ui.motion.SNAP))
     let zooming = t < 0.995 && t >= 0.0 && s.map.before.len() > 0
     v.stack("map", ui.Box { w: .Fixed(area.w), h: .Fixed(area.h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         if zooming {
@@ -153,6 +156,8 @@ fn treemap(s: State, area: ui.Rect, mut v: ui.View<Msg>) {
                 let _ = v.paint_rect(ui.PaintRect { at: r, fill: s.look.back })
                 v.tris(scaled(if s.map.inward { s.map.tris } else { s.map.before }, area, r))
             }
+        } else if gliding < 0.995 && gliding >= 0.0 && s.map.slid.len() == s.map.tris.len() {
+            v.stack("glide", ui.Box.fill()) { mut v => v.tris(between(s.map.slid, s.map.tris, gliding)) }
         } else {
             v.col_rev("cells", s.map.rev, ui.Box.fill()) { mut v =>
                 v.tris(s.map.tris)
@@ -172,10 +177,15 @@ fn treemap(s: State, area: ui.Rect, mut v: ui.View<Msg>) {
             .Move => if pulled(s, e.x, e.y) { .Send(.DragItem) } else { let h = hit(s, e.x, e.y); if h == s.hover { .Take } else { .Send(.Hover(h)) } }
             .Up { .. } | .Cancel => .Send(.LetGo)
             .Leave => if s.hover is .None { .Take } else { .Send(.Hover(.None)) }
-            .Key { key, .. } => match key { .Tab | .Escape => .Pass, _ => .Send(.Key { key, mods: e.mods }) }
+            .Key { key, .. } => if for_window(key, e.mods) { .Pass } else { .Send(.Key { key, mods: e.mods }) }
             _ => .Pass
         }
     }
+}
+
+/// Keys the window answers whatever has the keyboard.
+fn for_window(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    match key { .Tab | .Escape => true, .Char { ch } => ch == 'f' && mods.cmd, _ => false }
 }
 
 /// Whether the pointer has moved far enough from where it went down to be a drag.
@@ -193,6 +203,17 @@ fn scaled(tris: Vec<ui.engine.TriInst>, from: ui.Rect, to: ui.Rect) -> Vec<ui.en
     let by = std.simd.f32x2.from_array([kx, ky])
     let at = std.simd.f32x2.from_array([to.x, to.y])
     for t in tris { out.push(ui.engine.TriInst { a: t.a * by + at, b: t.b * by + at, c: t.c * by + at, ..t }) }
+    out
+}
+
+/// The map part of the way from its old shape to its new one, in the new one's colors.
+fn between(old: Vec<ui.engine.TriInst>, new: Vec<ui.engine.TriInst>, part: f32) -> Vec<ui.engine.TriInst> {
+    let out: Vec<ui.engine.TriInst> = Vec.with_capacity(new.len())
+    let k = std.simd.f32x2.from_array([part, part])
+    for i in 0..new.len() {
+        let (o, n) = (old[i], new[i])
+        out.push(ui.engine.TriInst { a: o.a + (n.a - o.a) * k, b: o.b + (n.b - o.b) * k, c: o.c + (n.c - o.c) * k, ..n })
+    }
     out
 }
 

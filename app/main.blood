@@ -26,8 +26,9 @@ fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.on_change { w => .Window(w) }
     sh.on_quit(.Closed)
     sh.fd(s.wake_fd, .Wake)
+    if s.menu_at is .Some(_) { sh.every("menu", std.time.millis(5), .OpenMenu) }
     if s.saver is .Some(_) { sh.every("save", std.time.millis(30), .SaveMore) }
-    if !s.changed.is_empty() || s.missed { sh.every("changes", std.time.seconds(20), .Refresh) }
+    if !s.changed.is_empty() || s.missed { sh.every("changes", std.time.seconds(10), .Refresh) }
 }
 
 fn restore(mut s: State) needs { plat.mac.Native } {

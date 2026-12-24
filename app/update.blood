@@ -17,6 +17,7 @@ pub enum Msg {
     Goto { node: bdu.NodeId }
     Search(str)
     Key { key: ui.KeyIn, mods: ui.Mods }
+    OpenMenu
     Popup { view: bool, x: f32, y: f32 }
     ScanVolume { ix: u32 }
     PickSnapshot { ix: u32 }
@@ -65,6 +66,12 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { plat.
         .Goto { node } => { go(mut s, plat.Place { node }, true); rearrange = true; relist = true }
         .Search(text) => { s.query.text = text; s.finding = true; find(mut s); rearrange = true; relist = true }
         .Key { key, mods } => { press_key(mut s, key, mods, mut cmds); rearrange = true; relist = true }
+        .OpenMenu => if s.menu_at.take() is .Some((x, y)) {
+            let path = match s.picked() { .Some(id) => s.path_of(id), .None => std.bytes.Bytes.new() }
+            choose(mut s, plat.mac.menu(item_menu(s), path.view_of(), x, y), mut cmds)
+            rearrange = true
+            relist = true
+        }
         .Popup { view, x, y } => {
             let n = plat.mac.menu(if view { view_menu(s) } else { filter_menu(s) }, b"", x, y)
             choose(mut s, n, mut cmds)
@@ -85,10 +92,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { plat.
             relist = true
         }
         .SaveMore => { save_more(mut s); return }
-        .Refresh => { if now - s.moved_ns > 5_000_000_000 && s.win.focused { apply_changes(mut s) }; return }
+        .Refresh => { if now - s.moved_ns > 3_000_000_000 { apply_changes(mut s) }; return }
         .Closed => { quit(mut s); return }
     }
-    if rearrange { arrange(mut s); s.arranged_ns = now }
+    if rearrange { if s.glide { arrange_after_change(mut s) } else { arrange(mut s) }; s.arranged_ns = now }
     if relist { list_rows(mut s) }
     if !(s.page is .Map) { s.map_keys = false } else if !s.map_keys && !s.finding { s.map_keys = true; cmds.focus(map_id()) }
     if s.live { sync_menu(s) }
@@ -117,7 +124,7 @@ fn happened(mut s: State, move e: plat.mac.Event, mut cmds: ui.Cmds<Msg>) needs 
             let key: ui.KeyIn = match tag { 1123 => .Left, 1124 => .Right, 1125 => .Down, _ => .Up }
             press_key(mut s, key, ui.Mods {}, mut cmds)
         } else { choose(mut s, tag, mut cmds) }
-        .Context { x, y } => context(mut s, x, y, mut cmds)
+        .Context { x, y } => context(mut s, x, y)
         .Pinch { by, began, x, y } => {
             if began { s.pinch = 0.0 }
             let before = s.pinch
@@ -151,7 +158,7 @@ fn happened(mut s: State, move e: plat.mac.Event, mut cmds: ui.Cmds<Msg>) needs 
             s.snapshots.sort_by(|a, b| b.1.name.cmp(a.1.name))
             s.snapshots_known = .Some(known || s.snapshots_known == .Some(true))
         }
-        .Container { capacity, free, volumes, .. } => { s.shared = volumes; s.shared_size = capacity; s.shared_free = free }
+        .Container { volumes, .. } => { s.shared = volumes }
         .Mounts => { s.volumes = plat.mac.volumes(); if s.disk >= s.volumes.len() { s.disk = 0 } }
     }
 }
@@ -357,28 +364,27 @@ fn double(mut s: State) needs { plat.mac.Native } {
 fn drag(s: State) needs { plat.mac.Native } {
     let .Some(id) = s.picked() else { return }
     let x = if s.side_on { s.side_w } else { 0.0 }
-    let _ = plat.mac.drag(s.path_of(id).view_of(), s.trash_refusal(id) == "", (x, s.win.h - FOOT_H, s.win.w - x, FOOT_H))
+    let _ = plat.mac.drag(s.path_of(id).view_of(), s.trash_refusal(id) == "", (x, s.win.h - DROP_H, s.win.w - x, DROP_H))
 }
 
-fn context(mut s: State, x: f32, y: f32, mut cmds: ui.Cmds<Msg>) needs { plat.mac.Native, std.sys.Fs } {
+fn context(mut s: State, x: f32, y: f32) needs { plat.mac.Native } {
     if cell_at(s, x, y) is .Some(i) { press(mut s, .Some(i)) }
     else if s.side_on && x < s.side_w && y > SIDE_TOP {
         let ix = ((y - SIDE_TOP + s.scroll) / ROW_H).to_u64()
         if ix >= s.rows.len() { return }
         match s.rows[ix] { .Item { node, .. } => select(mut s, .Some(plat.Place { node })), _ => return }
     } else { return }
-    arrange(mut s)
-    let path = match s.picked() { .Some(id) => s.path_of(id), .None => std.bytes.Bytes.new() }
-    choose(mut s, plat.mac.menu(item_menu(s), path.view_of(), x, y), mut cmds)
+    s.menu_at = .Some((x, y))
 }
 
 fn press_key(mut s: State, key: ui.KeyIn, mods: ui.Mods, mut cmds: ui.Cmds<Msg>) needs { plat.mac.Native, std.sys.Fs } {
+    if mods.shift || mods.opt || mods.ctrl { return }
     if mods.cmd {
         let a: Act = match key {
             .Backspace => .Trash
             .Up => .Up
             .Down => .ZoomIn
-            .Char { ch } => if ch == 'c' { .CopyFile } else if ch == 'f' { .Find } else if ch == 'z' { .PutBack } else { .None }
+            .Char { ch } => if ch == 'c' { .CopyFile } else if ch == 'z' { .PutBack } else { .None }
             _ => .None
         }
         act(mut s, a, mut cmds)

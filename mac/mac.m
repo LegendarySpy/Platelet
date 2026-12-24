@@ -385,13 +385,16 @@ void plat_title(const uint8_t *p, size_t n) { g_window.title = str(p, n); }
     self.wantsLayer = YES;
     self.icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"trash" accessibilityDescription:nil]];
     self.label = [NSTextField labelWithString:@"Move to Trash"];
-    self.label.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+    self.label.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
     NSStackView *row = [NSStackView stackViewWithViews:@[self.icon, self.label]];
-    row.spacing = 5;
+    row.spacing = 6;
     row.translatesAutoresizingMaskIntoConstraints = NO;
     [self addSubview:row];
     [row.centerXAnchor constraintEqualToAnchor:self.centerXAnchor].active = YES;
     [row.centerYAnchor constraintEqualToAnchor:self.centerYAnchor].active = YES;
+    NSBox *line = [[NSBox alloc] initWithFrame:NSMakeRect(0, frame.size.height - 1, frame.size.width, 1)];
+    line.boxType = NSBoxSeparator;
+    [self addSubview:line];
     [self registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
     return self;
 }

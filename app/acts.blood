@@ -118,7 +118,7 @@ pub fn menu_bar() -> str {
     mark(mut m, ">Edit")
     mark(mut m, "-")
     line(mut m, .Find, "Find", "!@f")
-    line(mut m, .Isolate, "Show Only Matches", "@$$f")
+    line(mut m, .Isolate, "Show Only Matches", "!@$$f")
     mark(mut m, "<")
     mark(mut m, ">View")
     line(mut m, .ByKind, "Color by File Type", "@1")

@@ -15,6 +15,9 @@ pub struct Treemap {
     pub before: Vec<ui.engine.TriInst> = []
     pub from: ui.Rect
     pub inward: bool = true
+    /// Where every cell was before the tree changed, for the moment they glide to where they are.
+    pub slide: u32 = 0
+    pub slid: Vec<ui.engine.TriInst> = []
 }
 
 pub fn Treemap.empty() -> Treemap { Treemap { lay: plat.Layout {}, from: ui.Rect.zero() } }
@@ -41,7 +44,7 @@ priv fn cell_color(s: State, c: plat.Cell, tops: Vec<u32>) -> ui.Color {
     let dark = s.look.dark
     match s.color_by {
         .Kind => kind_color(c.kind, dark)
-        .Age => if c.shape is .Rest { age_color(4, dark) } else { age_color(age_step(newest_in(s.g.tree, c.node), s.now), dark) }
+        .Age => age_color(age_step(plat.mtime_of(s.g.tree, c.node), s.now), dark)
         .Guard => {
             let p = s.path_of(c.node)
             guard_color(plat.look_up(p.view_of(), s.home).guard, dark)
@@ -56,8 +59,6 @@ priv fn cell_color(s: State, c: plat.Cell, tops: Vec<u32>) -> ui.Color {
     }
 }
 
-priv fn newest_in(t: bdu.Tree, id: bdu.NodeId) -> i64 { plat.mtime_of(t, id) }
-
 /// Lays the current place out and prepares everything the map draws.
 pub fn arrange(mut s: State) {
     let a = s.areas()
@@ -65,8 +66,30 @@ pub fn arrange(mut s: State) {
     let only = s.isolate && s.matches is .Some(_)
     s.map.lay = if only { plat.lay_out(s.g.tree, s.place, s.matches, a.map.w, a.map.h) } else { plat.lay_out(s.g.tree, s.place, .None, a.map.w, a.map.h) }
     s.hover = .None
+    s.map.slid = []
     paint(mut s)
 }
+
+/// Lays the map out again after the tree changed, and lets the cells glide to their new places.
+pub fn arrange_after_change(mut s: State) {
+    let scale = s.win.scale
+    let was: Map<u64, ui.Rect> = Map.new<u64, ui.Rect>()
+    for c in s.map.lay.cells { was.insert(cell_key(c), cell_rect(c, scale)) }
+    arrange(mut s)
+    let old: Vec<ui.engine.TriInst> = Vec.with_capacity(s.map.tris.len())
+    for c in s.map.lay.cells {
+        let r = cell_rect(c, scale)
+        if r.w <= 0.0 || r.h <= 0.0 { continue }
+        let from = was.get_cloned(cell_key(c)) ?? r
+        if from.w <= 0.0 || from.h <= 0.0 { from = r }
+        push_rect(mut old, from.x, from.y, from.w, from.h, ui.Color.clear())
+    }
+    s.map.slid = move old
+    s.map.slide += 1
+    s.glide = false
+}
+
+priv fn cell_key(c: plat.Cell) -> u64 { (c.node.raw.to_u64() << 32) | c.skip.to_u64() }
 
 /// Colors and labels the layout there is.
 pub fn paint(mut s: State) {
@@ -85,7 +108,7 @@ pub fn paint(mut s: State) {
         if r.w <= 0.0 || r.h <= 0.0 { continue }
         let near: f32 = match s.matches {
             .None => 1.0
-            .Some(m) => if c.shape is .Rest || m.has(c.node) { if c.shape is .Rest && !s.isolate { 0.0 } else { 1.0 } } else if m.bytes_of(s.g.tree, c.node) > 0 { 0.45 } else { 0.0 }
+            .Some(m) => if m.has(c.node) || s.isolate { 1.0 } else if m.bytes_of(s.g.tree, c.node) > 0 { 0.45 } else { 0.0 }
         }
         match c.shape {
             .Open { titled } => {

@@ -1,7 +1,6 @@
 /// Scanning, keeping up with changes, the saved index and the Trash.
 namespace plat.app
 
-const QUIET_NS: u64 = 2_000_000_000
 /// More changed folders than this and scanning everything again is quicker.
 const MANY: u64 = 20_000
 const SAVE_STEP: u64 = 60_000
@@ -87,7 +86,6 @@ pub fn start_scan(mut s: State) needs { plat.mac.Native } {
     s.missed = false
     s.gone.clear()
     s.begun = stamp_now(s)
-    s.started_ns = std.perf.now_ns()
     if !(s.phase is .Filling) { s.phase = .Refreshing; s.fresh = .Some(blank()) }
     s.to_scan.push(plat.Job.Tree { gen: s.gen, path: s.root.clone(), skip: s.skips.clone(), cross: s.cross })
 }
@@ -126,7 +124,6 @@ pub fn take_found(mut s: State) -> bool needs { plat.mac.Native } {
 }
 
 fn finish(mut s: State) needs { plat.mac.Native } {
-    s.took_ms = (std.perf.now_ns() - s.started_ns) / 1_000_000
     if s.fresh.take() is .Some(f) { swap(mut s, move f) }
     s.phase = .Ready
     s.stamp = s.begun
@@ -134,20 +131,35 @@ fn finish(mut s: State) needs { plat.mac.Native } {
     save(mut s)
 }
 
-/// Puts a new tree in place of the old, keeping what is shown and selected by path.
+/// Puts a new tree in place of the old.
 fn swap(mut s: State, move f: plat.Growing) {
-    let place = s.path_of(s.place.node)
-    let sel: Option<std.bytes.Bytes> = match s.sel { .Some(p) => .Some(s.path_of(p.node)), .None => .None }
-    let skip = match s.sel { .Some(p) => p.skip, .None => 0 }
-    let open: Vec<std.bytes.Bytes> = []
-    for k in s.open.keys() { open.push(s.path_of(bdu.NodeId { raw: k })) }
+    let kept = keep(s)
     s.g = move f
     for p in s.gone { if plat.find(s.g.tree, p.view_of()) is .Some(id) { plat.remove(mut s.g.tree, id) } }
     s.gone.clear()
-    s.place.node = nearest(s.g.tree, place)
-    s.sel = match sel { .Some(p) => match plat.find(s.g.tree, p.view_of()) { .Some(node) => .Some(plat.Place { node, skip }), .None => .None }, .None => .None }
+    find_kept(mut s, kept)
+}
+
+/// What is shown, selected and open, by path, so that it outlives the nodes it was.
+struct Kept { place: std.bytes.Bytes, sel: Option<Spot>, open: Vec<std.bytes.Bytes> }
+
+fn keep(s: State) -> Kept {
+    Kept {
+        place: s.path_of(s.place.node)
+        sel: match s.sel { .Some(p) => .Some(Spot { path: s.path_of(p.node), skip: p.skip }), .None => .None }
+        open: [s.path_of(bdu.NodeId { raw: k }) for k in s.open.keys()]
+    }
+}
+
+fn find_kept(mut s: State, k: Kept) {
+    let node = nearest(s.g.tree, k.place)
+    if node != s.place.node { s.place = plat.Place { node } }
+    s.sel = match k.sel {
+        .Some(p) => match plat.find(s.g.tree, p.path.view_of()) { .Some(node) => .Some(plat.Place { node, skip: p.skip }), .None => .None }
+        .None => .None
+    }
     s.open.clear()
-    for p in open { if plat.find(s.g.tree, p.view_of()) is .Some(id) { s.open.insert(id.raw, true) } }
+    for p in k.open { if plat.find(s.g.tree, p.view_of()) is .Some(id) { s.open.insert(id.raw, true) } }
 }
 
 /// The deepest folder on the way to `path` that is still there.
@@ -232,7 +244,9 @@ fn next_task(mut s: State) {
 
 /// Everything the second scanner has sent. Answers whether the tree changed.
 pub fn take_side(mut s: State) -> bool needs { plat.mac.Native } {
+    if s.looked.is_empty() { return false }
     let moved = false
+    let kept = keep(s)
     let all = move s.looked
     s.looked = []
     for f in move all {
@@ -255,7 +269,7 @@ pub fn take_side(mut s: State) -> bool needs { plat.mac.Native } {
             }
         }
     }
-    if moved { s.touch() }
+    if moved { find_kept(mut s, kept); s.glide = true; s.touch() }
     moved
 }
 
@@ -400,6 +414,7 @@ pub fn do_trash(mut s: State, path: std.bytes.Bytes, want: plat.mac.Identity) ne
                 plat.remove(mut s.g.tree, id)
                 s.sel = .None
                 if plat.is_inside(s.g.tree, s.place.node, id) { s.place = plat.Place { node: up } }
+                s.glide = true
                 s.touch()
             }
         }

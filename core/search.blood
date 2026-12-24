@@ -59,8 +59,8 @@ pub fn search(t: bdu.Tree, q: Query, now: i64) -> Matches {
         if !is_live(n) { continue }
         let dir = n.flags.kind() is .Dir
         let around = if dir && q.kind is .Some(_) { kind_inside(t, v.id, v.around) } else { v.around }
-        let hit = v.inside
-        if !hit && v.id != bdu.ROOT_ID {
+        let hit = false
+        if v.id != bdu.ROOT_ID {
             let name = name_bytes(t, v.id)
             // Filters ask about files. A package is one file to whoever is looking for it.
             hit = (!filtered || !dir || is_package(extension(name))) && n.dsize >= q.least && (q.most == 0 || n.dsize <= q.most)
@@ -68,8 +68,14 @@ pub fn search(t: bdu.Tree, q: Query, now: i64) -> Matches {
             else if hit { for w in words { if !holds(name, w) { hit = false; break } } }
             if hit && q.kind is .Some(k) { hit = (if dir { around ?? .Other } else { kind_of(name, around) }) == k }
             if hit && !(q.age is .Any) { let when = mtime_of(t, v.id); hit = when > 0 && when >= from && when < to }
-            if hit { m.count += 1; m.bytes += n.dsize; hits.push((n.dsize, v.id)) }
+            if hit {
+                m.count += 1
+                // A match in a matched folder is already part of the folder's size.
+                if !v.inside { m.bytes += n.dsize }
+                hits.push((n.dsize, v.id))
+            }
         }
+        hit = hit || v.inside
         if hit { m.hit[at(v.id) / 64] |= 1 << (at(v.id) % 64) }
         if dir {
             entered.push(v.id)

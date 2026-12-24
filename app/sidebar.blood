@@ -5,9 +5,6 @@ namespace plat.app
 pub fn sidebar(s: State, mut v: ui.View<Msg>) {
     v.stack("side", ui.Box { w: .Fixed(s.side_w), h: .Fill, style: v.style(ui.Style { bg: .Some(s.look.side) }) }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: s.side_w - 1.0, y: 0.0, w: 1.0, h: 10_000.0 }, fill: s.look.line })
-        v.row("top", ui.Box { h: .Fixed(SIDE_TOP), align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
-            tool(s, mut v, "hide", "sidebar.left", "Hide Sidebar", false, .ShowSide)
-        }
         v.col("rows", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: SIDE_TOP, right: 1.0, bottom: 0.0 } }) { mut v => rows(s, mut v) }
         v.on_input { move e =>
             match e.kind {
@@ -18,13 +15,16 @@ pub fn sidebar(s: State, mut v: ui.View<Msg>) {
                 }
                 .Move => if pulled(s, e.x, e.y) { .Send(.DragItem) } else { .Pass }
                 .Up { .. } | .Cancel => if s.held is .Some(_) { .Send(.LetGo) } else { .Pass }
-                .Key { key, .. } => match key { .Tab | .Escape => .Pass, _ => .Send(.Key { key, mods: e.mods }) }
+                .Key { key, .. } => if for_window(key, e.mods) { .Pass } else { .Send(.Key { key, mods: e.mods }) }
                 _ => .Pass
             }
         }
         v.row("edge", ui.Box { h: .Fill, justify: .End }) { mut v =>
             v.rect("grip", ui.Box { w: .Fixed(5.0), h: .Fill })
             v.on_drag { e => match e.kind { .Start | .Move => .Some(.WidenSide { to: e.x + 2.0 }), _ => .None } }
+        }
+        v.row("top", ui.Box { h: .Fixed(SIDE_TOP), align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+            tool(s, mut v, "hide", "sidebar.left", "Hide Sidebar", false, .ShowSide)
         }
     }
 }
