@@ -1,4 +1,4 @@
-/// Everything Plat asks of macOS itself: menus, the Trash, dragging, Quick Look, volumes and
+/// Everything Platelet asks of macOS itself: menus, the Trash, dragging, Quick Look, volumes and
 /// change tracking. Another system needs only this package replaced.
 Package {
     name: "mac"

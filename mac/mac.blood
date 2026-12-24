@@ -1,4 +1,4 @@
-/// What Plat asks of macOS. Paths cross as bytes, because a file name need not be text.
+/// What Platelet asks of macOS. Paths cross as bytes, because a file name need not be text.
 namespace plat.mac
 
 pub extern service Native {

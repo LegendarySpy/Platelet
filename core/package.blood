@@ -1,4 +1,4 @@
-/// Everything Plat knows about a disk, with no window attached: scanning, the size tree, treemap
+/// Everything Platelet knows about a disk, with no window attached: scanning, the size tree, treemap
 /// layout, file kinds, protection rules, search and the saved index.
 Package {
     name: "core"

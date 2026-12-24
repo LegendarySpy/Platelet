@@ -81,7 +81,7 @@ fn crumbs(s: State, mut v: ui.View<Msg>) {
     let room = s.win.w - a.side - (if s.side_on { 10.0 } else { 118.0 }) - 12.0 - 98.0 - 96.0 - 210.0
     v.row("crumbs", ui.Box { h: .Fixed(28.0), align: .Center, gap: 1.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         match s.page {
-            .Start => { v.text("title", "Plat", v.style(ui.Style { font: strong(13.0) })); return }
+            .Start => { v.text("title", "Platelet", v.style(ui.Style { font: strong(13.0) })); return }
             .Storage => { v.text("title", "Storage and Snapshots", v.style(ui.Style { font: strong(13.0) })); return }
             .Map => ()
         }

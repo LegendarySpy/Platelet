@@ -1,4 +1,4 @@
-Plat is built with Blood, and contains code from its standard library, its UI framework
+Platelet is built with Blood, and contains code from its standard library, its UI framework
 (pkg/ui), its directory walker (pkg/walk) and the bdu disk usage engine (apps/bdu).
 https://github.com/anomalyco/blood, revision 0d07ddcf89721ce27cff19f8a346029fc0f28937.
 

@@ -1,4 +1,4 @@
-// The macOS side of Plat. AppKit calls run on the main thread. Anything that answers later posts
+// The macOS side of Platelet. AppKit calls run on the main thread. Anything that answers later posts
 // an event and writes one byte to a pipe the window already waits on, so an idle app stays asleep.
 #import <AppKit/AppKit.h>
 #import <CoreServices/CoreServices.h>
@@ -312,7 +312,7 @@ static int64_t look(void) {
 }
 
 int64_t plat_look(void) {
-    // Plat reopens its last folder itself; AppKit's own restoring would only add its question about
+    // Platelet reopens its last folder itself; AppKit's own restoring would only add its question about
     // reopening windows after a crash, in the way of the first window.
     [NSUserDefaults.standardUserDefaults registerDefaults:@{ @"ApplePersistenceIgnoreState": @YES }];
     [NSApplication sharedApplication];
@@ -354,7 +354,7 @@ bool plat_adopt(const uint8_t *menu, size_t n) {
     [NSAppleEventManager.sharedAppleEventManager setEventHandler:g_target andSelector:@selector(quit:reply:)
                                                    forEventClass:kCoreEventClass andEventID:kAEQuitApplication];
 
-    // In full screen the system's own empty toolbar would come to lie over the one Plat draws.
+    // In full screen the system's own empty toolbar would come to lie over the one Platelet draws.
     NSNotificationCenter *own = NSNotificationCenter.defaultCenter;
     [own addObserverForName:NSWindowWillEnterFullScreenNotification object:g_window queue:nil
                  usingBlock:^(NSNotification *note) { (void)note; g_window.toolbar.visible = NO; }];

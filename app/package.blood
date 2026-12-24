@@ -1,4 +1,4 @@
-/// Plat's window: `blood build plat.app.main`.
+/// Platelet's window: `blood build plat.app.main`.
 Package {
     name: "app"
     entry: "plat.app.main"

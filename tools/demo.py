@@ -1,4 +1,4 @@
-"""Makes a made-up home folder to try Plat on: tools/demo.py FOLDER
+"""Makes a made-up home folder to try Platelet on: tools/demo.py FOLDER
 
 Every big file is an APFS clone of one block of random bytes, so gigabytes of demo take
 almost no space."""

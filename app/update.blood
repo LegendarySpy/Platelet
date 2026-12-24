@@ -83,7 +83,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { plat.
         .Unread => {
             s.ask_id += 1
             s.ask = .FullAccess
-            plat.mac.ask("Some folders could not be read.", "Their sizes are missing from the map. To include them, allow Plat under Full Disk Access in System Settings, then scan again.", "Open Settings", s.ask_id)
+            plat.mac.ask("Some folders could not be read.", "Their sizes are missing from the map. To include them, allow Platelet under Full Disk Access in System Settings, then scan again.", "Open Settings", s.ask_id)
             return
         }
         .Escape => {
@@ -219,7 +219,7 @@ fn act(mut s: State, a: Act, mut cmds: ui.Cmds<Msg>) needs { plat.mac.Native, st
         .ForgetIndex => {
             s.ask_id += 1
             s.ask = .Forget
-            plat.mac.ask("Forget saved scans?", "Plat keeps the names, sizes and dates it found so a folder opens at once next time. Your files are not touched.", "Forget", s.ask_id)
+            plat.mac.ask("Forget saved scans?", "Platelet keeps the names, sizes and dates it found so a folder opens at once next time. Your files are not touched.", "Forget", s.ask_id)
         }
         .Settings => if s.manager is .Some((opens, _)) { if opens.starts_with("x-apple") { plat.mac.open_link(opens) } else { plat.mac.open_app(opens) } }
         .AllSizes | .Over10M | .Over100M | .Over1G | .Under1M => { set_size(mut s.query, a); find(mut s) }

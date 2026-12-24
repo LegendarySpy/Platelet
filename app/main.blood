@@ -14,7 +14,7 @@ pub fn fresh_state(live: bool, home: str, support: str, wake_fd: i32) -> State n
 }
 
 fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
-    sh.window_with(ui.app.MAIN, "Plat", ui.app.WindowSpec {
+    sh.window_with(ui.app.MAIN, "Platelet", ui.app.WindowSpec {
         kind: .Standard {
             initial_size: ui.app.Size { w: s.win.w, h: s.win.h }, min: .Some(ui.app.Size { w: 760.0, h: 460.0 })
             toolbar: .Unified { sidebar_w: if s.side_on { s.side_w } else { 0.0 } }
@@ -43,7 +43,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, ui.WindowHost, plat.mac.Native } {
         let (reader, writer) = plat.mac.open_pipe()
         let home = std.sys.Env.var("HOME") ?? "/"
-        let support = "$home/Library/Application Support/Plat"
+        let support = "$home/Library/Application Support/Platelet"
         try { std.sys.Fs.make_dir_all(support)?; std.sys.Fs.create_dir_mode("$support/Index", 0o700)? } catch { _ => () }
         let s = fresh_state(true, home, "$support/Index", reader)
         restore(mut s)
