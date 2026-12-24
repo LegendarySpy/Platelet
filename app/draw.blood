@@ -32,25 +32,22 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'f' }, ui.Mods { cmd: true, shift: true }, .Do(.Isolate))
 }
 
-/// A toolbar button that is only a symbol until the pointer is over it.
-fn tool(s: State, mut v: ui.View<Msg>, key: str, symbol: str, label: str, on: bool, a: Act) {
+fn tool(s: State, mut v: ui.View<Msg>, key: str, image: str, label: str, on: bool, a: Act) {
     let can = s.can(a)
-    let ink = if !can { s.look.third.scale_alpha(0.7) } else if on { s.look.accent } else { s.look.text }
-    let style = v.style(ui.Style { radius: 6.0, hover_bg: if can { .Some(s.look.hover) } else { .None }, pressed_bg: if can { .Some(s.look.press) } else { .None } })
-    v.row(key, ui.Box { w: .Fixed(30.0), h: .Fixed(28.0), align: .Center, justify: .Center, style }) { mut v =>
-        if can { v.on_click(.Do(a)) }
-        v.system_symbol(label, symbol, 18.0, 14.0, ui.FACE_REGULAR, .Color { color: ink })
-    }
-    v.describe(if can { 0 } else { ui.DISABLED }, "")
+    symbol_button(mut v, key, image, label, SymbolLook {
+        w: 30.0, h: 28.0, pt: 14.0
+        ink: if !can { s.look.third.scale_alpha(0.7) } else if on { s.look.accent } else { s.look.text }
+        hover: if can { .Some(s.look.hover) } else { .None }, press: if can { .Some(s.look.press) } else { .None }
+        flags: if can { 0 } else { ui.DISABLED }
+    }, .Do(a))
 }
 
-/// A button that opens a menu under itself.
-fn popup(s: State, mut v: ui.View<Msg>, key: str, symbol: str, label: str, on: bool, view: bool) {
+/// A button that opens a menu under itself, as soon as it is pressed.
+fn popup(s: State, mut v: ui.View<Msg>, key: str, image: str, label: str, on: bool, view: bool) {
     if !(s.page is .Map) { return }
-    let style = v.style(ui.Style { radius: 6.0, hover_bg: .Some(s.look.hover), pressed_bg: .Some(s.look.press) })
-    v.row(key, ui.Box { w: .Fixed(30.0), h: .Fixed(28.0), align: .Center, justify: .Center, style }) { mut v =>
-        v.system_symbol(label, symbol, 18.0, 14.0, ui.FACE_REGULAR, .Color { color: if on { s.look.accent } else { s.look.text } })
-    }
+    symbol_button(mut v, key, image, label, SymbolLook {
+        w: 30.0, h: 28.0, pt: 14.0, ink: if on { s.look.accent } else { s.look.text }, hover: .Some(s.look.hover), press: .Some(s.look.press)
+    }, .Popup { view, x: s.win.w - 230.0, y: BAR_H })
     v.on_input { move e =>
         match e.kind {
             .Down { .. } => .Send(.Popup { view, x: e.rect.x, y: e.rect.y + e.rect.h + 4.0 })
@@ -126,15 +123,8 @@ fn search_field(s: State, mut v: ui.View<Msg>) {
     v.row("search", ui.Box { w: .Fixed(200.0), h: .Fixed(28.0), align: .Center, gap: 4.0, pad: ui.Insets { left: 7.0, top: 0.0, right: 2.0, bottom: 0.0 }, style: box_style }) { mut v =>
         v.system_symbol("glass", "magnifyingglass", 14.0, 12.0, ui.FACE_REGULAR, .Color { color: s.look.second })
         v.field("field", "Search", s.query.text, ui.FieldSpec { h: .Fixed(26.0), font: .Some(font(12.0)), style: v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(if s.query.text == "" { s.look.second } else { s.look.text }) }) }, |move t| .Search(t))
-        if on { icon_button(s, mut v, "clear", "xmark.circle.fill", "Clear Search", .Escape) }
+        if on { symbol_button(mut v, "clear", "xmark.circle.fill", "Clear Search", SymbolLook { w: 18.0, h: 20.0, pt: 12.0, ink: s.look.second, hover: .Some(s.look.hover) }, .Escape) }
         popup(s, mut v, "filter", if s.query.has_filters() { "line.3.horizontal.decrease.circle.fill" } else { "line.3.horizontal.decrease.circle" }, "Filters", s.query.has_filters(), false)
-    }
-}
-
-fn icon_button(s: State, mut v: ui.View<Msg>, key: str, symbol: str, label: str, move msg: Msg) {
-    v.row(key, ui.Box { w: .Fixed(18.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 4.0, hover_bg: .Some(s.look.hover) }) }) { mut v =>
-        v.on_click(move msg)
-        v.system_symbol(label, symbol, 14.0, 12.0, ui.FACE_REGULAR, .Color { color: s.look.second })
     }
 }
 

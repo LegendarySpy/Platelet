@@ -22,6 +22,7 @@ pub fn sidebar(s: State, mut v: ui.View<Msg>) {
         v.row("edge", ui.Box { h: .Fill, justify: .End }) { mut v =>
             v.rect("grip", ui.Box { w: .Fixed(5.0), h: .Fill })
             v.on_drag { e => match e.kind { .Start | .Move => .Some(.WidenSide { to: e.x + 2.0 }), _ => .None } }
+            v.decorative()
         }
         v.row("top", ui.Box { h: .Fixed(SIDE_TOP), align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
             tool(s, mut v, "hide", "sidebar.left", "Hide Sidebar", false, .ShowSide)
@@ -98,12 +99,9 @@ fn row(s: State, mut v: ui.View<Msg>, i: u64, h: f32) {
                     let n = t.nodes[plat.at(node)]
                     let step = indent(depth)
                     v.spacer("in", .Fixed(step), .Fixed(1.0))
-                    v.row("turn", ui.Box { w: .Fixed(14.0), h: .Fixed(ROW_H), align: .Center, justify: .Center }) { mut v =>
-                        if folder {
-                            v.on_click(.Turn { ix: i.to_u32() })
-                            v.system_symbol(if open { "Collapse" } else { "Expand" }, if open { "chevron.down" } else { "chevron.right" }, 10.0, 8.5, ui.FACE_SEMIBOLD, .Color { color: quiet })
-                        }
-                    }
+                    if folder {
+                        symbol_button(mut v, "turn", if open { "chevron.down" } else { "chevron.right" }, if open { "Collapse" } else { "Expand" }, SymbolLook { w: 14.0, h: ROW_H, pt: 8.5, ink: quiet, hover: .None }, .Turn { ix: i.to_u32() })
+                    } else { v.spacer("turn", .Fixed(14.0), .Fixed(1.0)) }
                     v.icon("icon", text_of(s.path_of(node)), ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { kind: .File, tint: .Native {} })
                     let size = plat.size_text(n.dsize)
                     let room = s.side_w - 16.0 - step - 14.0 - 16.0 - 20.0 - width(size, 11.0, false) - 12.0
