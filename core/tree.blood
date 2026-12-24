@@ -1,0 +1,376 @@
+/// Changes to bdu's size tree after (or while) it is scanned. Every inode is charged to exactly
+/// one of its names, so a folder's children always add up to the folder.
+namespace plat
+
+/// A tree that is still being filled: `tickets[k]` is the folder whose listing carries ticket `k`.
+pub struct Growing { pub tree: bdu.Tree, pub tickets: Vec<bdu.NodeId> }
+
+@inline pub fn at(id: bdu.NodeId) -> u64 { id.raw.to_u64() }
+@inline pub fn is_link(n: bdu.Node) -> bool { n.flags.has(bdu.FLAG_HARDLINK) }
+@inline pub fn is_live(n: bdu.Node) -> bool { !n.flags.has(bdu.FLAG_DELETED) && (n.flags.exclude() is bdu.ExcludeKind.None) }
+
+/// The folder's children, removed and skipped ones included.
+@inline
+pub fn kids(t: bdu.Tree, dir: bdu.NodeId) -> [bdu.NodeId] from { t } {
+    let n = t.nodes[at(dir)]
+    if !(n.flags.kind() is bdu.EntryKind.Dir) { return t.children.view_of()[0..0] }
+    let m = t.dirs[n.aux.to_u64()]
+    let from = m.child_start.to_u64()
+    t.children.view_of()[from..(from + m.child_len.to_u64())]
+}
+
+pub fn name_bytes(t: bdu.Tree, id: bdu.NodeId) -> [u8] from { t } {
+    let n = t.nodes[at(id)]
+    let from = n.name_off.raw.to_u64()
+    t.names.bytes.view_range(from, from + n.name_len.to_u64())
+}
+
+/// When the entry changed, or 0 where the tree does not know (a file with several hard links).
+pub fn mtime_of(t: bdu.Tree, id: bdu.NodeId) -> i64 {
+    let n = t.nodes[at(id)]
+    if n.flags.kind() is bdu.EntryKind.Dir { t.dirs[n.aux.to_u64()].mtime } else if is_link(n) { 0 } else { n.aux.to_i64() }
+}
+
+pub fn is_inside(t: bdu.Tree, id: bdu.NodeId, dir: bdu.NodeId) -> bool {
+    let cur = id
+    loop {
+        if cur == dir { return true }
+        if cur == bdu.ROOT_ID { return false }
+        cur = t.nodes[at(cur)].parent
+    }
+}
+
+/// `id` or its nearest ancestor that still exists.
+pub fn nearest_live(t: bdu.Tree, id: bdu.NodeId) -> bdu.NodeId {
+    let out = id
+    let cur = id
+    while cur != bdu.ROOT_ID {
+        let n = t.nodes[at(cur)]
+        if !is_live(n) { out = n.parent }
+        cur = n.parent
+    }
+    out
+}
+
+pub fn child_named(t: bdu.Tree, dir: bdu.NodeId, name: [u8]) -> Option<bdu.NodeId> {
+    for c in kids(t, dir) {
+        let n = t.nodes[at(c)]
+        if n.name_len.to_u64() == name.len() && is_live(n) && std.bytes.eq(name_bytes(t, c), name) { return .Some(c) }
+    }
+    .None
+}
+
+/// The entry at absolute `path`, if the tree holds it.
+pub fn find(t: bdu.Tree, path: [u8]) -> Option<bdu.NodeId> {
+    let root: [u8] = t.root_path
+    if path.len() < root.len() || !std.bytes.eq(path[..root.len()], root) { return .None }
+    let i = root.len()
+    if i < path.len() && root[i - 1] != '/' && path[i] != '/' { return .None }
+    let cur = bdu.ROOT_ID
+    while i < path.len() {
+        if path[i] == '/' { i += 1; continue }
+        let end = path.find_byte(i, path.len(), '/')
+        let .Some(next) = child_named(t, cur, path[i..end]) else { return .None }
+        cur = next
+        i = end
+    }
+    .Some(cur)
+}
+
+pub fn path_bytes(t: bdu.Tree, id: bdu.NodeId) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    t.push_path_into(id, mut out)
+    out
+}
+
+@inline priv fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+@derive(Copy)
+pub struct Amount { pub disk: u64 = 0, pub logical: u64 = 0, pub items: u64 = 0 }
+
+/// Adds `more` and takes away `gone` on `dir` and everything above it.
+priv fn shift(mut t: bdu.Tree, dir: bdu.NodeId, more: Amount, gone: Amount) {
+    let cur = dir
+    loop {
+        let i = at(cur)
+        let d = t.nodes[i].aux.to_u64()
+        t.nodes[i].dsize = less(t.nodes[i].dsize + more.disk, gone.disk)
+        t.nodes[i].asize = less(t.nodes[i].asize + more.logical, gone.logical)
+        t.dirs[d].items = less(t.dirs[d].items + more.items, gone.items)
+        if cur == bdu.ROOT_ID { return }
+        cur = t.nodes[i].parent
+    }
+}
+
+/// Files one step's folders into the tree.
+pub fn grow(mut g: Growing, step: Step) {
+    let spans: Vec<(u32, u32, u32)> = []
+    let entries: u64 = 0
+    let bytes: u64 = 0
+    for w in 0..step.sinks.len() {
+        entries += step.sinks[w].entries.len()
+        bytes += step.sinks[w].names.len()
+        for s in 0..step.sinks[w].spans.len() { spans.push((step.sinks[w].spans[s].ticket, w.to_u32(), s.to_u32())) }
+    }
+    // A folder's ticket is always above its parent's, so in ticket order parents come first.
+    spans.sort_by_key(|s: (u32, u32, u32)| -> u32 { s.0 })
+    while g.tickets.len() < step.tickets.to_u64() { g.tickets.push(bdu.ROOT_ID) }
+    g.tree.nodes.reserve(entries)
+    g.tree.children.reserve(entries)
+    g.tree.names.bytes.reserve(bytes)
+    let sums = Vec.filled<bdu.DirAccum>(g.tree.dirs.len(), bdu.DirAccum { dsize: 0, asize: 0, items: 0 })
+    for (ticket, w, s) in spans {
+        let sink = step.sinks[w.to_u64()]
+        let sp = sink.spans[s.to_u64()]
+        let before = g.tree.nodes.len()
+        g.tree.apply_packed_span(sp.own, sink.entries.view_of()[sp.entry_start..(sp.entry_start + sp.entry_len)], sink.extras.view_of(),
+            sink.names.view_range(sp.name_start, sp.name_start + sp.name_len), g.tickets[ticket.to_u64()], mut g.tickets, mut sums)
+        for i in before..g.tree.nodes.len() { settle_link(mut g.tree, i) }
+    }
+    g.tree.rollup_bottom_up(mut sums)
+}
+
+/// Shows 0 on every name of an inode except the one its bytes are charged to.
+@inline
+priv fn settle_link(mut t: bdu.Tree, i: u64) {
+    let n = t.nodes[i]
+    if is_link(n) && is_live(n) && at(t.hl.recs[n.aux.to_u64()].first_node) != i {
+        t.nodes[i].dsize = 0
+        t.nodes[i].asize = 0
+    }
+}
+
+/// Takes `id` and everything in it out of the tree.
+pub fn remove(mut t: bdu.Tree, id: bdu.NodeId) {
+    if id == bdu.ROOT_ID || !is_live(t.nodes[at(id)]) { return }
+    let top = t.nodes[at(id)]
+    let links: Vec<u32> = []
+    let items: u64 = 1
+    if top.flags.kind() is bdu.EntryKind.Dir { items += t.dirs[top.aux.to_u64()].items }
+    let stack: Vec<bdu.NodeId> = [id]
+    while (try stack.pop()).ok() is .Some(cur) {
+        let n = t.nodes[at(cur)]
+        if n.flags.has(bdu.FLAG_DELETED) { continue }
+        t.nodes[at(cur)].flags = n.flags.with(bdu.FLAG_DELETED)
+        if !(n.flags.exclude() is bdu.ExcludeKind.None) { continue }
+        match n.flags.kind() {
+            .File => { t.file_count = less(t.file_count, 1) }
+            .Symlink => { t.symlink_count = less(t.symlink_count, 1) }
+            .Dir => {
+                t.dir_count = less(t.dir_count, 1)
+                let m = t.dirs[n.aux.to_u64()]
+                for i in m.child_start.to_u64()..(m.child_start + m.child_len).to_u64() { stack.push(t.children[i]) }
+            }
+            .Other => ()
+        }
+        if is_link(n) { links.push(n.aux) }
+    }
+    shift(mut t, top.parent, Amount {}, Amount { disk: top.dsize, logical: top.asize, items })
+    for r in links { recredit(mut t, r) }
+}
+
+/// Moves an inode's bytes to a name that still exists, when the one that carried them is gone.
+priv fn recredit(mut t: bdu.Tree, r: u32) {
+    let rec = t.hl.recs[r.to_u64()]
+    if is_live(t.nodes[at(rec.first_node)]) { return }
+    let next = rec.extra_head
+    while next != bdu.LINK_END {
+        let l = t.hl.links[(next - 1).to_u64()]
+        next = l.next
+        if !is_live(t.nodes[at(l.node)]) { continue }
+        t.hl.recs[r.to_u64()].first_node = l.node
+        t.nodes[at(l.node)].dsize = rec.dsize
+        t.nodes[at(l.node)].asize = rec.asize
+        shift(mut t, t.nodes[at(l.node)].parent, Amount { disk: rec.dsize, logical: rec.asize }, Amount {})
+        return
+    }
+    // No name is left. The next one found starts over.
+    t.hl.recs[r.to_u64()].seen = 0
+    t.hl.recs[r.to_u64()].extra_head = bdu.LINK_END
+}
+
+/// Puts a finished scan of the folder `dir` in place of what the tree held there.
+pub fn graft(mut t: bdu.Tree, dir: bdu.NodeId, side: bdu.Tree) {
+    let old: Vec<bdu.NodeId> = kids(t, dir).to_vec()
+    for c in old { remove(mut t, c) }
+    let di = t.nodes[at(dir)].aux.to_u64()
+    let was = t.dirs[di]
+    let now = side.dirs[0]
+    t.dirs[di].mtime = now.mtime
+    t.dirs[di].ino = now.ino
+    t.dirs[di].own_dsize = now.own_dsize
+    t.dirs[di].own_asize = now.own_asize
+    shift(mut t, dir, Amount { disk: now.own_dsize, logical: now.own_asize }, Amount { disk: was.own_dsize, logical: was.own_asize })
+    t.error_count += side.error_count
+    set_read_err(mut t, dir, side.nodes[0].flags.has(bdu.FLAG_READ_ERR))
+
+    // Folders copied so far, as (there, here). Parents come before what is inside them.
+    let made: Vec<(bdu.NodeId, bdu.NodeId)> = [(bdu.ROOT_ID, dir)]
+    let k: u64 = 0
+    while k < made.len() {
+        let (from, to) = made[k]
+        k += 1
+        let start = t.children.len().to_u32()
+        for c in kids(side, from) {
+            let n = side.nodes[at(c)]
+            if n.flags.has(bdu.FLAG_DELETED) { continue }
+            let here = copy_node(mut t, to, side, c)
+            t.children.push(here)
+            if n.flags.kind() is bdu.EntryKind.Dir { made.push((c, here)) }
+        }
+        let m = t.nodes[at(to)].aux.to_u64()
+        t.dirs[m].child_start = start
+        t.dirs[m].child_len = t.children.len().to_u32() - start
+        t.dirs[m].scan_state = bdu.SCAN_DONE
+    }
+    // Sums again from the leaves, since a hard link may already be charged outside this folder.
+    while k > 0 {
+        k -= 1
+        let here = made[k].1
+        let sum = Amount {}
+        for c in kids(t, here) {
+            let n = t.nodes[at(c)]
+            if !is_live(n) { continue }
+            sum.disk += n.dsize
+            sum.logical += n.asize
+            sum.items += 1 + (if n.flags.kind() is bdu.EntryKind.Dir { t.dirs[n.aux.to_u64()].items } else { 0 })
+        }
+        if k == 0 { shift(mut t, dir, sum, Amount {}); break }
+        let i = at(here)
+        let m = t.nodes[i].aux.to_u64()
+        t.nodes[i].dsize = sum.disk + t.dirs[m].own_dsize
+        t.nodes[i].asize = sum.logical + t.dirs[m].own_asize
+        t.dirs[m].items = sum.items
+    }
+}
+
+priv fn set_read_err(mut t: bdu.Tree, id: bdu.NodeId, bad: bool) {
+    let f = t.nodes[at(id)].flags.bits
+    t.nodes[at(id)].flags = bdu.ItemFlags { bits: if bad { f | bdu.FLAG_READ_ERR } else { f & (bdu.FLAG_READ_ERR ^ 0xFFFF) } }
+}
+
+/// One entry of `side`, copied under `to` with no children yet and a folder's own size only.
+priv fn copy_node(mut t: bdu.Tree, to: bdu.NodeId, side: bdu.Tree, c: bdu.NodeId) -> bdu.NodeId {
+    let n = side.nodes[at(c)]
+    if n.flags.kind() is bdu.EntryKind.Dir {
+        let m = side.dirs[n.aux.to_u64()]
+        return add_dir(mut t, to, name_bytes(side, c), n.flags, bdu.DirMeta { dev_idx: t.intern_dev(side.devs[m.dev_idx.to_u64()]), ..m })
+    }
+    if is_link(n) && is_live(n) {
+        let r = side.hl.recs[n.aux.to_u64()]
+        return add_link(mut t, to, name_bytes(side, c), n.flags, side.devs[r.dev_idx.to_u64()], r.ino, r.nlink, r.dsize, r.asize)
+    }
+    add_file(mut t, to, name_bytes(side, c), n)
+}
+
+priv fn count_new(mut t: bdu.Tree, f: bdu.ItemFlags) {
+    if !(f.exclude() is bdu.ExcludeKind.None) { t.excluded_count += 1; return }
+    match f.kind() {
+        .File => { t.file_count += 1 }
+        .Symlink => { t.symlink_count += 1 }
+        .Dir => { t.dir_count += 1 }
+        .Other => ()
+    }
+}
+
+priv fn add_file(mut t: bdu.Tree, to: bdu.NodeId, name: [u8], n: bdu.Node) -> bdu.NodeId {
+    let (name_off, name_len) = t.names.push_bytes(name)
+    let id = bdu.NodeId { raw: t.nodes.len().to_u32() }
+    t.nodes.push(bdu.Node { parent: to, name_off, name_len, ..n })
+    count_new(mut t, n.flags)
+    id
+}
+
+pub fn add_dir(mut t: bdu.Tree, to: bdu.NodeId, name: [u8], flags: bdu.ItemFlags, m: bdu.DirMeta) -> bdu.NodeId {
+    let (name_off, name_len) = t.names.push_bytes(name)
+    let id = bdu.NodeId { raw: t.nodes.len().to_u32() }
+    let live = flags.exclude() is bdu.ExcludeKind.None
+    let dir = bdu.DirMeta { node: id, child_start: 0, child_len: 0, items: 0, own_dsize: if live { m.own_dsize } else { 0 }, own_asize: if live { m.own_asize } else { 0 }, ..m }
+    t.nodes.push(bdu.Node { dsize: dir.own_dsize, asize: dir.own_asize, parent: to, aux: t.dirs.len().to_u32(), name_off, name_len, flags })
+    t.dirs.push(dir)
+    count_new(mut t, flags)
+    id
+}
+
+pub fn add_link(mut t: bdu.Tree, to: bdu.NodeId, name: [u8], flags: bdu.ItemFlags, dev: u64, ino: u64, nlink: u32, disk: u64, logical: u64) -> bdu.NodeId {
+    let id = add_file(mut t, to, name, bdu.Node { dsize: disk, asize: logical, parent: to, aux: 0, name_off: bdu.NameOff { raw: 0 }, name_len: 0, flags: flags.with(bdu.FLAG_HARDLINK) })
+    let di = t.intern_dev(dev)
+    let rec = t.hl.get_or_insert(di, ino, nlink, disk, logical)
+    t.nodes[at(id)].aux = rec.raw
+    if !bdu.credit_hardlink_batched(mut t, rec, id, to) { t.nodes[at(id)].dsize = 0; t.nodes[at(id)].asize = 0 }
+    id
+}
+
+/// Applies a folder read again by itself. Unchanged entries keep their ids, so whatever the window
+/// has selected or open stays put. The folders returned are new and still need a scan of their own.
+pub fn relist(mut t: bdu.Tree, dir: bdu.NodeId, sink: bdu.TreeSink) -> Vec<bdu.NodeId> {
+    if sink.spans.is_empty() { return [] }
+    let sp = sink.spans[0]
+    let old: Map<Vec<u8>, bdu.NodeId> = Map.new()
+    for c in kids(t, dir) { if is_live(t.nodes[at(c)]) { old.insert(name_bytes(t, c).to_vec(), c) } }
+    let keep: Vec<bdu.NodeId> = []
+    let fresh: Vec<bdu.NodeId> = []
+    let gained = Amount {}
+    for i in sp.entry_start..(sp.entry_start + sp.entry_len) {
+        let e = sink.entries[i]
+        let flags = bdu.ItemFlags { bits: e.flags & (bdu.PACK_HAS_EXTRA ^ 0xFFFF) }
+        let from = sp.name_start + e.name_off.to_u64()
+        let name = sink.names.view_range(from, from + e.name_len.to_u64())
+        let x: Option<bdu.EntryExtra> = if (e.flags & bdu.PACK_HAS_EXTRA) != 0 { .Some(sink.extras[e.aux.to_u64()]) } else { .None }
+        let key = name.to_vec()
+        if old.get_cloned(key) is .Some(was) {
+            let _ = old.remove(key)
+            if unchanged(t, was, e, flags, x) { keep.push(was); continue }
+            remove(mut t, was)
+        }
+        let id = bdu.ROOT_ID
+        if flags.kind() is bdu.EntryKind.Dir {
+            let ex = x ?? bdu.EntryExtra { dev: 0, ino: 0, mtime: 0, nlink: 1, child_ticket: 0, errno_code: 0 }
+            let dev_idx = t.intern_dev(ex.dev)
+            id = add_dir(mut t, dir, name, flags, bdu.DirMeta { node: dir, child_start: 0, child_len: 0, hl_stamp: 0, items: 0, mtime: ex.mtime, own_dsize: e.dsize, own_asize: e.asize, dev_idx, scan_state: bdu.SCAN_PENDING, ino: ex.ino })
+            if flags.exclude() is bdu.ExcludeKind.None { fresh.push(id) }
+        } else {
+            let links = match x { .Some(ex) => ex.nlink, .None => 1 }
+            if x is .Some(ex) && links > 1 && ex.ino != 0 {
+                id = add_link(mut t, dir, name, flags, ex.dev, ex.ino, ex.nlink, e.dsize, e.asize)
+            } else {
+                let mtime = match x { .Some(ex) => bdu.clamp_mtime_u32(ex.mtime), .None => e.aux }
+                id = add_file(mut t, dir, name, bdu.Node { dsize: e.dsize, asize: e.asize, parent: dir, aux: mtime, name_off: bdu.NameOff { raw: 0 }, name_len: 0, flags })
+            }
+        }
+        keep.push(id)
+        if flags.exclude() is bdu.ExcludeKind.None {
+            gained.disk += t.nodes[at(id)].dsize
+            gained.logical += t.nodes[at(id)].asize
+            gained.items += 1
+        }
+    }
+    let gone: Vec<bdu.NodeId> = old.values()
+    for c in gone { remove(mut t, c) }
+    let di = t.nodes[at(dir)].aux.to_u64()
+    t.dirs[di].child_start = t.children.len().to_u32()
+    t.dirs[di].child_len = keep.len().to_u32()
+    for c in keep { t.children.push(c) }
+    set_read_err(mut t, dir, sp.own.read_err)
+    shift(mut t, dir, gained, Amount {})
+    fresh
+}
+
+/// Whether listing entry `e` is what the tree already has. A folder counts as the same while it is
+/// the same inode; changes inside it are reported for that folder on its own.
+priv fn unchanged(t: bdu.Tree, was: bdu.NodeId, e: bdu.PackedEntry, flags: bdu.ItemFlags, x: Option<bdu.EntryExtra>) -> bool {
+    let n = t.nodes[at(was)]
+    if n.flags.kind() != flags.kind() || n.flags.exclude() != flags.exclude() { return false }
+    match flags.kind() {
+        .Dir => if x is .Some(ex) { t.dirs[n.aux.to_u64()].ino == ex.ino } else { false }
+        _ => {
+            let links = match x { .Some(ex) => ex.nlink, .None => 1 }
+            if is_link(n) != (links > 1) { return false }
+            if is_link(n) {
+                let r = t.hl.recs[n.aux.to_u64()]
+                return (if x is .Some(ex) { ex.ino == r.ino } else { false }) && r.dsize == e.dsize && r.asize == e.asize
+            }
+            n.dsize == e.dsize && n.asize == e.asize && n.aux == (match x { .Some(ex) => bdu.clamp_mtime_u32(ex.mtime), .None => e.aux })
+        }
+    }
+}

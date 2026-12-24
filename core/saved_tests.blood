@@ -1,0 +1,73 @@
+namespace plat.saved_tests
+
+pub fn save(t: bdu.Tree, s: plat.Stamp, slice: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let w = plat.Saver.new(t, s)
+    while !w.more(t, slice, mut out) {}
+    out
+}
+
+fn equal(a: bdu.Tree, b: bdu.Tree) -> bool {
+    if !plat.tree_tests.same(a, b) || !plat.tree_tests.sound(b) { return false }
+    for i in 0..a.nodes.len() {
+        let id = bdu.NodeId { raw: i.to_u32() }
+        if !plat.is_live(a.nodes[i]) { continue }
+        let .Some(there) = plat.find(b, plat.path_bytes(a, id).view_of()) else { return false }
+        let x = a.nodes[i]
+        let y = b.nodes[plat.at(there)]
+        if x.dsize != y.dsize || x.asize != y.asize || x.flags != y.flags || plat.mtime_of(a, id) != plat.mtime_of(b, there) { return false }
+    }
+    true
+}
+
+test "a saved tree reads back the same, however it was sliced" {
+    let t = plat.layout_tests.made_up(3000, 25)
+    // Removed entries stay behind.
+    let .Some(f) = plat.find(t, "/made/up/folder 2") else { assert false; return }
+    plat.remove(mut t, f)
+    let stamp = plat.Stamp { event: 77, journal_hi: 1, journal_lo: 2, taken: 1_800_000_000, cross: true }
+    let a = save(t, stamp, 100_000)
+    let b = save(t, stamp, 7)
+    assert std.bytes.eq(a.view_of(), b.view_of())
+    let .Some(l) = plat.load(a.view_of()) else { assert false; return }
+    assert l.stamp == stamp
+    assert equal(t, l.tree)
+    assert l.tree.nodes.len() < t.nodes.len()
+}
+
+test "a damaged file is refused, never trusted" {
+    let t = plat.layout_tests.made_up(300, 25)
+    let good = save(t, plat.Stamp {}, 50)
+    assert plat.load(good.view_of()) is .Some(_)
+    assert plat.load(b"") is .None
+    for cut in [8u64, 64, 1000] { assert plat.load(good.view_range(0, good.len() - cut)) is .None }
+    let k: u64 = 3
+    while k < good.len() {
+        let bad = good.clone()
+        bad.set(k, bad.byte(k) ^ 0x10)
+        assert plat.load(bad.view_of()) is .None
+        k += 211
+    }
+}
+
+test "hard links keep one owner through a save" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+        let tmp = std.test.TempDir.with_prefix("plat")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        for d in ["b", "a/deep"] { std.sys.Fs.make_dir_all("$root/$d")? }
+        plat.tree_tests.put("$root/a/deep/f", 40_000)?
+        std.sys.Fs.link_os(std.path.OsPath.from_str("$root/a/deep/f"), std.path.OsPath.from_str("$root/b/f"))?
+        let t = plat.tree_tests.scan(root)
+        let bytes = save(t, plat.Stamp {}, 1)
+        let .Some(l) = plat.load(bytes.view_of()) else { assert false; return }
+        let back = move l.tree
+        assert equal(t, back)
+        for d in ["a/deep", "b"] {
+            let .Some(id) = plat.find(back, "$root/$d/f") else { assert false; return }
+            plat.remove(mut back, id)
+            assert plat.tree_tests.sound(back)
+        }
+        assert back.nodes[0].asize == t.nodes[0].asize - 40_000
+    }
+}

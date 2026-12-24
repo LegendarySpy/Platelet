@@ -1,0 +1,80 @@
+namespace plat.bench
+
+fn ms(from: u64) -> str {
+    let us = (std.perf.now_ns() - from) / 1000
+    let tenths = us % 1000 / 100
+    "${us / 1000}.$tenths ms"
+}
+
+/// `bench FOLDER [SKIP...]` scans FOLDER the way the window does, then times everything after it.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+        let args = std.os.args()
+        if args.is_empty() { std.sys.Stdio.eprintln("usage: bench FOLDER"); return 2 }
+        let path = std.bytes.Bytes.new()
+        path.push_str(args[0])
+        let skip: Vec<str> = []
+        for i in 1..args.len() { skip.push(args[i].clone()) }
+        let jobs = std.sync.Channel.new<plat.Job>(0)
+        let out = std.sync.Channel.new<plat.Found>(0)
+        let newest = std.sync.Atomic.new<u32>(1)
+        let t0 = std.perf.now_ns()
+        let _ = jobs.send(plat.Job.Tree { gen: 1, path, cross: skip.len() > 0, skip })
+        let _ = jobs.send(plat.Job.Quit)
+        let g = plat.Growing { tree: bdu.Tree.new("", "", 0, 0, 0, 0), tickets: [bdu.ROOT_ID] }
+        let steps: u64 = 0
+        let worst: u64 = 0
+        let applied: u64 = 0
+        scope {
+            let t = fork { plat.run_scanner(jobs, out, newest, -1) }
+            while true {
+                let f = try { out.recv()? } catch { std.sync.ChannelClosed {} => break }
+                let a = std.perf.now_ns()
+                match move f {
+                    .Begin { tree, .. } => { g.tree = move tree }
+                    .More { step, .. } => { plat.grow(mut g, step); steps += 1 }
+                    .Done { .. } => break
+                    _ => ()
+                }
+                let took = std.perf.now_ns() - a
+                applied += took
+                if took > worst { worst = took }
+            }
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move out)
+        let t = g.tree
+        say("scan         ${ms(t0)}  ${plat.count_text(t.nodes.len())} entries, ${plat.count_text(t.dir_count)} folders, ${plat.size_text(t.nodes[0].dsize)}, ${t.error_count} unreadable")
+        say("  applying   ${applied / 1000000} ms over $steps steps, worst ${worst / 1000} us")
+        let a = std.perf.now_ns()
+        let l = plat.lay_out(t, plat.Place { node: bdu.ROOT_ID }, .None, 1180.0, 820.0)
+        say("layout       ${ms(a)}  ${l.cells.len()} cells")
+        a = std.perf.now_ns()
+        let hits: u64 = 0
+        for i in 0..10_000 { if l.hit((i % 118).to_f32() * 10.0, (i / 118).to_f32() * 9.0) is .Some(_) { hits += 1 } }
+        say("10k hits     ${ms(a)}  $hits")
+        a = std.perf.now_ns()
+        let m = plat.search(t, plat.Query { text: "cache" }, 1_800_000_000)
+        say("search       ${ms(a)}  ${m.count} matches")
+        a = std.perf.now_ns()
+        let m2 = plat.search(t, plat.Query { kind: .Some(.Video) }, 1_800_000_000)
+        say("search kind  ${ms(a)}  ${m2.count} matches")
+        a = std.perf.now_ns()
+        let file = std.bytes.Bytes.new()
+        let s = plat.Saver.new(t, plat.Stamp {})
+        while !s.more(t, 20_000, mut file) {}
+        say("save         ${ms(a)}  ${plat.size_text(file.len())}")
+        a = std.perf.now_ns()
+        let ok = plat.load(file.view_of()) is .Some(_)
+        say("load         ${ms(a)}  ${if ok { "ok" } else { "FAILED" }}")
+        0
+    }
+}
+
+fn say(line: str) needs { std.sys.Stdio } {
+    let out = std.bytes.Bytes.new()
+    out.push_str(line)
+    out.push_str("\n")
+    let _ = try std.sys.Stdio.write_out(out.view_of())
+}

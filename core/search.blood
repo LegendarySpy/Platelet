@@ -1,0 +1,120 @@
+/// Search over the names already in memory.
+namespace plat
+
+@derive(Copy, Eq)
+pub enum Age { Any, Day, Week, Month, Year, Older }
+
+pub struct Query {
+    pub text: str = ""
+    pub kind: Option<Kind> = .None
+    pub least: u64 = 0
+    pub most: u64 = 0
+    pub age: Age = .Any
+}
+
+pub fn Query.is_empty(q: Query) -> bool { q.text.trim() == "" && !q.has_filters() }
+pub fn Query.has_filters(q: Query) -> bool { q.kind is .Some(_) || q.least > 0 || q.most > 0 || !(q.age is .Any) }
+
+pub struct Matches {
+    /// One bit per node: the entry matched, or is in a folder that did.
+    priv hit: Vec<u64>
+    /// Matched bytes below each folder.
+    priv below: Vec<u64>
+    pub count: u64 = 0
+    pub bytes: u64 = 0
+    /// The biggest matches, biggest first.
+    pub top: Vec<bdu.NodeId> = []
+}
+
+@inline
+pub fn Matches.has(m: Matches, id: bdu.NodeId) -> bool {
+    let w = at(id) / 64
+    w < m.hit.len() && (m.hit[w] >> (at(id) % 64)) & 1 == 1
+}
+
+@inline
+pub fn Matches.bytes_of(m: Matches, t: bdu.Tree, id: bdu.NodeId) -> u64 {
+    let n = t.nodes[at(id)]
+    if m.has(id) { n.dsize } else if n.flags.kind() is .Dir && n.aux.to_u64() < m.below.len() { m.below[n.aux.to_u64()] } else { 0 }
+}
+
+const TOP: u64 = 500
+
+/// Every entry whose name holds each word of the query and that passes its filters. `.ext` alone
+/// asks for an extension. `now` is the time in seconds.
+pub fn search(t: bdu.Tree, q: Query, now: i64) -> Matches {
+    let m = Matches { hit: Vec.filled<u64>(t.nodes.len() / 64 + 1, 0), below: Vec.filled<u64>(t.dirs.len(), 0) }
+    let words: Vec<str> = []
+    for w in q.text.trim().split(" ") { if w != "" { words.push(fold(w)) } }
+    let ext = ""
+    if words.len() == 1 && words[0].len() > 1 && words[0].starts_with(".") { ext = words[0][1..].clone() }
+    let (from, to) = span(q.age, now)
+    let filtered = q.has_filters()
+    let stack: Vec<Visit> = [Visit { id: bdu.ROOT_ID, around: .None, inside: false }]
+    // Folders in the order they were entered: any folder comes after the one it is in.
+    let entered: Vec<bdu.NodeId> = []
+    let hits: Vec<(u64, bdu.NodeId)> = []
+    while (try stack.pop()).ok() is .Some(v) {
+        let n = t.nodes[at(v.id)]
+        if !is_live(n) { continue }
+        let dir = n.flags.kind() is .Dir
+        let around = if dir && q.kind is .Some(_) { kind_inside(t, v.id, v.around) } else { v.around }
+        let hit = v.inside
+        if !hit && v.id != bdu.ROOT_ID {
+            let name = name_bytes(t, v.id)
+            // Filters ask about files. A package is one file to whoever is looking for it.
+            hit = (!filtered || !dir || is_package(extension(name))) && n.dsize >= q.least && (q.most == 0 || n.dsize <= q.most)
+            if hit && ext != "" { hit = name.len() > ext.len() + 1 && name[name.len() - ext.len() - 1] == '.' && holds(name[(name.len() - ext.len())..], ext) }
+            else if hit { for w in words { if !holds(name, w) { hit = false; break } } }
+            if hit && q.kind is .Some(k) { hit = (if dir { around ?? .Other } else { kind_of(name, around) }) == k }
+            if hit && !(q.age is .Any) { let when = mtime_of(t, v.id); hit = when > 0 && when >= from && when < to }
+            if hit { m.count += 1; m.bytes += n.dsize; hits.push((n.dsize, v.id)) }
+        }
+        if hit { m.hit[at(v.id) / 64] |= 1 << (at(v.id) % 64) }
+        if dir {
+            entered.push(v.id)
+            for c in kids(t, v.id) { stack.push(Visit { id: c, around, inside: hit }) }
+        } else if hit { m.below[t.nodes[at(n.parent)].aux.to_u64()] += n.dsize }
+    }
+    let k = entered.len()
+    while k > 1 {
+        k -= 1
+        let id = entered[k]
+        m.below[t.nodes[at(t.nodes[at(id)].parent)].aux.to_u64()] += m.bytes_of(t, id)
+    }
+    hits.sort_by { (a: (u64, bdu.NodeId), b: (u64, bdu.NodeId)) -> Ordering => b.0.cmp(a.0).then(a.1.raw.cmp(b.1.raw)) }
+    for i in 0..hits.len() { if i == TOP { break }; m.top.push(hits[i].1) }
+    m
+}
+
+@derive(Copy)
+priv struct Visit { priv id: bdu.NodeId, priv around: Option<Kind>, priv inside: bool }
+
+priv fn span(a: Age, now: i64) -> (i64, i64) {
+    let day: i64 = 86_400
+    match a {
+        .Any => (0, std.i64.MAX), .Day => (now - day, std.i64.MAX), .Week => (now - 7 * day, std.i64.MAX)
+        .Month => (now - 30 * day, std.i64.MAX), .Year => (now - 365 * day, std.i64.MAX), .Older => (0, now - 365 * day)
+    }
+}
+
+priv fn fold(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() { out.push_byte(std.text.ascii_lower(s.byte(i))) }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Whether `name` holds `word`, which is already lowercase.
+@inline
+priv fn holds(name: [u8], word: [u8]) -> bool {
+    if word.len() == 0 { return true }
+    if name.len() < word.len() { return false }
+    let first = word[0]
+    for i in 0..(name.len() - word.len() + 1) {
+        if std.text.ascii_lower(name[i]) != first { continue }
+        let k: u64 = 1
+        while k < word.len() && std.text.ascii_lower(name[i + k]) == word[k] { k += 1 }
+        if k == word.len() { return true }
+    }
+    false
+}

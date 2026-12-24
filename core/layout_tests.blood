@@ -1,0 +1,128 @@
+namespace plat.layout_tests
+
+/// A made-up tree of `files` files in folders of `width`, with sizes that fall off like real ones.
+pub fn made_up(files: u64, width: u64) -> bdu.Tree {
+    let t = bdu.Tree.new("/made/up", "up", 1, 0, 0, 0)
+    let sink = bdu.TreeSink.new(bdu.ScanOpts.default())
+    let g = plat.Growing { tree: move t, tickets: [bdu.ROOT_ID] }
+    let folders = files / width
+    let exts = ["mov", "jpg", "txt", "zip", "rs", "gguf", "dat"]
+    let own = bdu.RawDirMeta { own_dsize: 0, own_asize: 0, dev: 1, mtime: 0, read_err: false }
+    // Folder k holds folders 8k+1 to 8k+8.
+    for f in 0..folders {
+        let e0 = sink.entries.len()
+        let n0 = sink.names.len()
+        for k in (8 * f + 1)..(8 * f + 9) {
+            if k >= folders { break }
+            let name = "folder $k"
+            sink.extras.push(bdu.EntryExtra { dev: 1, ino: k + 10, mtime: 1000, nlink: 1, child_ticket: k.to_u32(), errno_code: 0 })
+            sink.entries.push(bdu.PackedEntry { dsize: 0, asize: 0, aux: (sink.extras.len() - 1).to_u32(), name_off: (sink.names.len() - n0).to_u32(), name_len: name.len().to_u16(), flags: bdu.pack_flags(.Dir, .None, bdu.PACK_HAS_EXTRA).bits })
+            sink.names.push_str(name)
+        }
+        for k in 0..width {
+            let mix = bdu.mix_dev_ino(f, k)
+            let size = ((1 << (mix % 24)) + mix % 4096) * 512
+            let name = "item $f-$k.${exts[(mix >> 32) % 7]}"
+            sink.entries.push(bdu.PackedEntry { dsize: size, asize: size, aux: (1_700_000_000 + mix % 90_000_000).to_u32(), name_off: (sink.names.len() - n0).to_u32(), name_len: name.len().to_u16(), flags: 0 })
+            sink.names.push_str(name)
+        }
+        sink.spans.push(bdu.ScannedDirSpan { ticket: f.to_u32(), own, entry_start: e0, entry_len: sink.entries.len() - e0, name_start: n0, name_len: sink.names.len() - n0 })
+    }
+    plat.grow(mut g, plat.Step { sinks: [move sink], tickets: folders.to_u32() })
+    let plat.Growing { tree, .. } = move g
+    tree
+}
+
+fn near(a: f32, b: f32) -> bool { a - b < 0.02 && b - a < 0.02 }
+
+test "cells fill the map, stay inside their folder and account for every byte" {
+    let t = made_up(20_000, 25)
+    assert plat.tree_tests.sound(t)
+    let l = plat.lay_out(t, plat.Place { node: bdu.ROOT_ID }, .None, 1200.0, 800.0)
+    assert l.total == t.nodes[0].dsize
+    let area: f32 = 0.0
+    for i in 0..l.cells.len() {
+        let c = l.cells[i]
+        if c.depth == 0 { area += c.w * c.h }
+        assert c.x >= -0.01 && c.y >= -0.01 && c.x + c.w <= 1200.01 && c.y + c.h <= 800.01
+        assert c.end.to_u64() > i && c.end.to_u64() <= l.cells.len()
+        for k in (i + 1)..c.end.to_u64() {
+            let d = l.cells[k]
+            assert d.x >= c.x - 0.01 && d.y >= c.y - 0.01 && d.x + d.w <= c.x + c.w + 0.01 && d.y + d.h <= c.y + c.h + 0.01
+        }
+        // An open folder's cells hold all it holds.
+        if c.shape is .Open { .. } {
+            let sum: u64 = 0
+            let k = i + 1
+            while k < c.end.to_u64() { sum += l.cells[k].bytes; k = l.cells[k].end.to_u64() }
+            assert sum == c.bytes || c.end.to_u64() == i + 1
+        }
+    }
+    assert area > 959_000.0 && area < 961_000.0
+}
+
+test "a point finds the innermost cell, and an entry finds the cell that shows it" {
+    let t = made_up(5000, 25)
+    let l = plat.lay_out(t, plat.Place { node: bdu.ROOT_ID }, .None, 900.0, 600.0)
+    for i in 0..l.cells.len() {
+        let c = l.cells[i]
+        let .Some(got) = l.hit(c.x + c.w - 0.5, c.y + c.h - 0.5) else { assert false; return }
+        assert got >= i && got < c.end.to_u64()
+        if !(c.shape is .Rest) { assert l.cell_of(t, c.node) == .Some(i) }
+    }
+    assert l.hit(-1.0, 5.0) is .None
+    for i in 1..t.nodes.len() {
+        let .Some(shown) = l.cell_of(t, bdu.NodeId { raw: i.to_u32() }) else { assert false; return }
+        assert plat.is_inside(t, bdu.NodeId { raw: i.to_u32() }, l.cells[shown].node)
+    }
+}
+
+test "opening the smaller items shows exactly them" {
+    let t = made_up(4000, 1000)
+    let l = plat.lay_out(t, plat.Place { node: bdu.ROOT_ID }, .None, 500.0, 400.0)
+    let seen: u64 = 0
+    for c in l.cells {
+        if !(c.shape is .Rest) { continue }
+        seen += 1
+        let again = plat.lay_out(t, plat.Place { node: c.node, skip: c.skip }, .None, 500.0, 400.0)
+        assert again.total == c.bytes
+    }
+    assert seen > 0
+}
+
+test "nothing to show is an empty map" {
+    let t = bdu.Tree.new("/empty", "empty", 1, 0, 0, 0)
+    assert plat.lay_out(t, plat.Place { node: bdu.ROOT_ID }, .None, 500.0, 400.0).cells.is_empty()
+    let some = made_up(100, 10)
+    assert plat.lay_out(some, plat.Place { node: bdu.ROOT_ID }, .None, 0.0, 400.0).cells.is_empty()
+}
+
+test "search finds by word, extension, kind, size and age" {
+    let t = made_up(6000, 25)
+    let now: i64 = 1_800_000_000
+    let movies = plat.search(t, plat.Query { text: ".MOV" }, now)
+    let brute: u64 = 0
+    let old: u64 = 0
+    let big: u64 = 0
+    for n in t.nodes {
+        if n.flags.kind() is .Dir { continue }
+        let name = t.names.get(n.name_off, n.name_len)
+        if name.ends_with(".mov") { brute += n.dsize }
+        if n.aux.to_i64() < now - 365 * 86_400 { old += n.dsize }
+        if n.dsize >= 1_000_000_000 { big += 1 }
+    }
+    assert movies.bytes == brute && brute > 0
+    assert plat.search(t, plat.Query { kind: .Some(.Video) }, now).bytes == brute
+    assert plat.search(t, plat.Query { age: .Older }, now).bytes == old
+    assert plat.search(t, plat.Query { least: 1_000_000_000 }, now).count == big
+    // Every word has to be there, in any case: items 12-3, 112-3 and 212-3.
+    assert plat.search(t, plat.Query { text: " 12-3.  ITEM" }, now).count == 3
+    assert plat.search(t, plat.Query { text: "nothing like this" }, now).count == 0
+    // A map of matches alone holds their bytes and no more.
+    let l = plat.lay_out(t, plat.Place { node: bdu.ROOT_ID }, .Some(movies), 900.0, 600.0)
+    assert l.total == brute
+    // A folder that matches brings what is in it.
+    let f = plat.search(t, plat.Query { text: "folder 3" }, now)
+    let .Some(three) = plat.find(t, "/made/up/folder 3") else { assert false; return }
+    assert f.bytes_of(t, three) == t.nodes[plat.at(three)].dsize
+}

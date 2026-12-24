@@ -1,0 +1,125 @@
+namespace plat.tree_tests
+
+/// A finished scan of `path`, run the way the window runs one.
+pub fn scan(path: str) -> bdu.Tree needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys } {
+    let jobs = std.sync.Channel.new<plat.Job>(0)
+    let out = std.sync.Channel.new<plat.Found>(0)
+    let newest = std.sync.Atomic.new<u32>(1)
+    let raw = std.bytes.Bytes.new()
+    raw.push_str(path)
+    let _ = jobs.send(plat.Job.Tree { gen: 1, path: raw, skip: [], cross: false })
+    let _ = jobs.send(plat.Job.Quit)
+    plat.run_scanner(jobs, out, newest, -1)
+    let g = plat.Growing { tree: bdu.Tree.new("", "", 0, 0, 0, 0), tickets: [bdu.ROOT_ID] }
+    while out.try_recv() is .Ok(f) {
+        match move f {
+            .Begin { tree, .. } => { g.tree = move tree }
+            .More { step, .. } => plat.grow(mut g, step)
+            _ => ()
+        }
+    }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move out)
+    let plat.Growing { tree, .. } = move g
+    tree
+}
+
+pub fn relist(mut t: bdu.Tree, path: str) needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys } {
+    let raw = std.bytes.of_str(path)
+    let .Some(id) = plat.find(t, raw) else { return }
+    let l = plat.list_one(plat.Stale { node: id, path: std.bytes.Bytes.from_vec(move raw) })
+    for d in plat.relist(mut t, id, l.sink) {
+        let side = scan(t.path_of(d))
+        plat.graft(mut t, d, side)
+    }
+}
+
+/// Every live folder is its own size plus its live children, and the counts match a fresh walk.
+pub fn sound(t: bdu.Tree) -> bool {
+    for i in 0..t.dirs.len() {
+        let m = t.dirs[i]
+        let n = t.nodes[plat.at(m.node)]
+        if !plat.is_live(n) { continue }
+        let disk = m.own_dsize
+        let logical = m.own_asize
+        for c in plat.kids(t, m.node) {
+            let k = t.nodes[plat.at(c)]
+            if plat.is_live(k) { disk += k.dsize; logical += k.asize }
+        }
+        if disk != n.dsize || logical != n.asize { return false }
+    }
+    true
+}
+
+pub fn same(a: bdu.Tree, b: bdu.Tree) -> bool {
+    a.nodes[0].dsize == b.nodes[0].dsize && a.nodes[0].asize == b.nodes[0].asize && a.dirs[0].items == b.dirs[0].items
+        && a.file_count == b.file_count && a.dir_count == b.dir_count
+}
+
+pub fn put(path: str, bytes: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, Vec.filled<u8>(bytes, 7))?
+}
+
+test "a scan adds up, and matches after files come, go and change" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+        let tmp = std.test.TempDir.with_prefix("plat")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        std.sys.Fs.make_dir_all("$root/a/b/c")?
+        std.sys.Fs.make_dir_all("$root/empty")?
+        std.sys.Fs.make_dir_all("$root/d é 漢")?
+        put("$root/a/one.bin", 50_000)?
+        put("$root/a/b/two.bin", 9000)?
+        put("$root/a/b/c/three.bin", 1)?
+        put("$root/d é 漢/naïve 🌍.txt", 12_000)?
+        std.sys.Fs.link_os(std.path.OsPath.from_str("$root/a/one.bin"), std.path.OsPath.from_str("$root/a/b/again.bin"))?
+        std.sys.Fs.symlink("$root", "$root/a/loop")?
+        let t = scan(root)
+        assert sound(t)
+        assert t.file_count == 5
+        assert t.symlink_count == 1
+        assert t.dir_count == 6
+        // The two names of one inode are counted once.
+        assert t.nodes[0].asize < 50_000 + 9000 + 1 + 12_000 + 2000
+        assert plat.find(t, std.bytes.of_str("$root/d é 漢/naïve 🌍.txt")) is .Some(_)
+        assert plat.find(t, std.bytes.of_str("${root}x")) is .None
+
+        std.sys.Fs.make_dir_all("$root/a/new/deep")?
+        put("$root/a/new/deep/big.bin", 80_000)?
+        put("$root/a/b/two.bin", 20_000)?
+        std.sys.Fs.remove("$root/a/one.bin")?
+        relist(mut t, "$root/a")
+        relist(mut t, "$root/a/b")
+        assert sound(t)
+        assert same(t, scan(root))
+
+        std.sys.Fs.remove_tree("$root/a/b")?
+        relist(mut t, "$root/a")
+        assert sound(t)
+        assert same(t, scan(root))
+    }
+}
+
+test "removing the name that carries a hard link's bytes moves them to another" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+        let tmp = std.test.TempDir.with_prefix("plat")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        for d in ["x", "y", "z"] { std.sys.Fs.make_dir_all("$root/$d")? }
+        put("$root/x/f", 40_000)?
+        for d in ["y", "z"] { std.sys.Fs.link_os(std.path.OsPath.from_str("$root/x/f"), std.path.OsPath.from_str("$root/$d/f"))? }
+        let t = scan(root)
+        let whole = t.nodes[0].asize
+        for d in ["x", "y"] {
+            let .Some(id) = plat.find(t, std.bytes.of_str("$root/$d/f")) else { assert false; return }
+            plat.remove(mut t, id)
+            assert sound(t)
+            assert t.nodes[0].asize == whole
+        }
+        let .Some(last) = plat.find(t, std.bytes.of_str("$root/z/f")) else { assert false; return }
+        assert t.nodes[plat.at(last)].asize == 40_000
+        plat.remove(mut t, last)
+        assert sound(t)
+        assert t.nodes[0].asize == whole - 40_000
+    }
+}

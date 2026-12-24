@@ -1,0 +1,161 @@
+/// What a file is, from its name and the folders it sits in.
+namespace plat
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Other, Document, App, Image, Video, Audio, Archive, Code, Model, Cache, System }
+
+pub const KINDS: [Kind; 11] = [.App, .Code, .Document, .Image, .Video, .Audio, .Archive, .Model, .Cache, .System, .Other]
+
+pub fn Kind.label(k: Kind) -> str {
+    match k {
+        .Other => "Other", .Document => "Documents", .App => "Applications", .Image => "Images", .Video => "Video", .Audio => "Audio"
+        .Archive => "Archives", .Code => "Development", .Model => "AI Models", .Cache => "Caches", .System => "System"
+    }
+}
+
+/// Lowercased text after the last dot, or nothing when there is no extension worth the name.
+pub fn extension(name: [u8]) -> str {
+    let i = name.len()
+    while i > 0 && name.len() - i <= 16 {
+        i -= 1
+        if name[i] == '.' {
+            if i == 0 || i + 1 == name.len() { return "" }
+            let out = ""
+            for k in (i + 1)..name.len() {
+                let c = std.text.ascii_lower(name[k])
+                if c < '0' || c > 'z' { return "" }
+                out.push_char(std.text.Char(c.to_u32()))
+            }
+            return out
+        }
+    }
+    ""
+}
+
+/// A folder Finder shows as one item.
+pub fn is_package(ext: str) -> bool {
+    match ext {
+        "app" | "photoslibrary" | "musiclibrary" | "tvlibrary" | "bundle" | "framework" | "plugin" | "kext" | "xcodeproj" | "xcworkspace" | "xcarchive"
+        | "playground" | "fcpbundle" | "imovielibrary" | "logicx" | "band" | "pages" | "numbers" | "key" | "rtfd" | "sparsebundle" | "backupbundle"
+        | "vmwarevm" | "utm" | "pvm" | "simruntime" | "docset" | "component" | "vst" | "vst3" | "prefpane" | "aplibrary" | "lrlibrary" | "lrdata" | "mlmodelc" | "mlpackage" => true
+        _ => false
+    }
+}
+
+pub fn kind_of_extension(ext: str) -> Kind {
+    match ext {
+        "" => .Other
+        "app" | "pkg" | "exe" | "msi" | "ipa" | "apk" | "appex" | "xpc" => .App
+        "pdf" | "doc" | "docx" | "pages" | "txt" | "rtf" | "rtfd" | "md" | "odt" | "tex" | "epub" | "mobi" | "xls" | "xlsx" | "numbers" | "csv" | "tsv" | "ppt" | "pptx" | "key" | "ods" | "odp" | "eml" | "emlx" | "mbox" | "log" => .Document
+        "jpg" | "jpeg" | "png" | "gif" | "heic" | "heif" | "tif" | "tiff" | "bmp" | "webp" | "avif" | "svg" | "ico" | "icns" | "psd" | "psb" | "ai" | "sketch" | "fig" | "raw" | "cr2" | "cr3" | "nef" | "arw" | "dng" | "raf" | "orf" | "rw2" | "exr" | "hdr" | "xcf" | "afphoto" | "photoslibrary" | "aplibrary" | "lrlibrary" | "lrdata" | "car" | "ktx" | "ktx2" | "dds" => .Image
+        "mp4" | "mov" | "m4v" | "mkv" | "avi" | "webm" | "wmv" | "flv" | "mpg" | "mpeg" | "mts" | "m2ts" | "3gp" | "mxf" | "braw" | "r3d" | "vob" | "fcpbundle" | "imovielibrary" | "tvlibrary" | "prproj" => .Video
+        "mp3" | "m4a" | "aac" | "wav" | "aif" | "aiff" | "flac" | "alac" | "ogg" | "opus" | "wma" | "mid" | "midi" | "caf" | "m4b" | "m4p" | "logicx" | "band" | "musiclibrary" | "als" | "exs" | "nki" | "nkx" | "vst" | "vst3" | "component" => .Audio
+        "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "7z" | "rar" | "dmg" | "iso" | "img" | "lz4" | "lzma" | "br" | "sparseimage" | "sparsebundle" | "backupbundle" | "xip" | "cab" | "deb" | "rpm" | "jar" | "war" | "whl" | "ipsw" | "asar" | "cpio" | "aar" => .Archive
+        "gguf" | "ggml" | "safetensors" | "ckpt" | "pt" | "pth" | "onnx" | "mlmodel" | "mlmodelc" | "mlpackage" | "tflite" | "npz" | "llamafile" => .Model
+        "c" | "h" | "cc" | "cpp" | "hpp" | "m" | "mm" | "swift" | "rs" | "go" | "py" | "pyc" | "rb" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "java" | "kt" | "class" | "cs" | "php" | "lua" | "zig" | "blood" | "sh" | "zsh" | "css" | "scss" | "html" | "htm" | "vue" | "svelte" | "astro" | "json" | "yaml" | "yml" | "toml" | "xml" | "sql" | "ipynb" | "o" | "a" | "so" | "dylib" | "rlib" | "rmeta" | "wasm" | "bc" | "ll" | "dsym" | "map" | "lock" | "pack" | "idx" | "metallib" | "dex" | "gradle" | "d" | "pdb" | "lib" | "dll" | "tbd" | "swiftmodule" | "swiftdoc" | "pcm" | "pch" | "framework" | "xcodeproj" | "xcworkspace" | "xcarchive" | "playground" | "simruntime" | "docset" | "node" | "bin" => .Code
+        "cache" | "tmp" | "temp" | "crdownload" | "download" | "part" => .Cache
+        "kext" | "prefpane" | "plist" | "bom" | "cache-delete" | "tracev3" | "asl" => .System
+        _ => .Other
+    }
+}
+
+/// The kind a folder gives everything inside it, if it settles that by itself.
+pub fn kind_of_folder(name: [u8], ext: str) -> Option<Kind> {
+    if name.len() > 32 && ext == "" { return .None }
+    match ext {
+        "app" => return .Some(.App)
+        "photoslibrary" | "aplibrary" | "lrdata" => return .Some(.Image)
+        "fcpbundle" | "imovielibrary" | "tvlibrary" => return .Some(.Video)
+        "musiclibrary" | "logicx" | "band" => return .Some(.Audio)
+        "framework" | "xcarchive" | "simruntime" | "docset" => return .Some(.Code)
+        "sparsebundle" | "backupbundle" => return .Some(.Archive)
+        "mlmodelc" | "mlpackage" => return .Some(.Model)
+        _ => ()
+    }
+    let s = std.text.from_utf8_lossy(name)
+    match s {
+        "Caches" | ".cache" | "Cache" | "CachedData" | "Code Cache" | "GPUCache" | "DerivedData" | "__pycache__" | ".npm" | ".pnpm-store" | "_cacache" | ".Trash" => .Some(.Cache)
+        "node_modules" | ".git" | ".cargo" | ".rustup" | "Pods" | ".gradle" | ".m2" | ".venv" | "venv" | "site-packages" | "Cellar" | "Developer" | "CoreSimulator" | "target" | ".android" | ".swiftpm" | ".bun" | ".nvm" | ".pyenv" => .Some(.Code)
+        "huggingface" | ".ollama" | ".lmstudio" | "LM Studio" => .Some(.Model)
+        _ => .None
+    }
+}
+
+/// Folders of macOS itself, by absolute path.
+pub fn is_system_path(p: [u8]) -> bool {
+    for s in ["/System", "/usr", "/bin", "/sbin", "/private", "/cores", "/Library/Apple", "/Library/Updates", "/.vol", "/dev"] {
+        if under(p, s) && !under(p, "/usr/local") { return true }
+    }
+    false
+}
+
+/// `p` is `dir` or somewhere inside it.
+pub fn under(p: [u8], dir: [u8]) -> bool {
+    p.len() >= dir.len() && std.bytes.eq(p[..dir.len()], dir) && (p.len() == dir.len() || p[dir.len()] == '/' || dir.len() == 1)
+}
+
+/// The kind of one entry, given what the folders around it settled.
+pub fn kind_of(name: [u8], around: Option<Kind>) -> Kind {
+    let by_name = kind_of_extension(extension(name))
+    match around {
+        .None => by_name
+        // A model is a model wherever a tool keeps it.
+        .Some(k) => if by_name is .Model { .Model } else { k }
+    }
+}
+
+/// What `dir` settles for its contents, inside folders that settled `around`. An app, a library or
+/// macOS claims everything in it; elsewhere the innermost folder that says something wins.
+pub fn kind_inside(t: bdu.Tree, dir: bdu.NodeId, around: Option<Kind>) -> Option<Kind> {
+    if around is .Some(k) && (k is .App | .System | .Image | .Video | .Audio) { return around }
+    if t.root_path.len() <= 8 && (dir == bdu.ROOT_ID || t.nodes[at(dir)].parent == bdu.ROOT_ID || t.nodes[at(t.nodes[at(dir)].parent)].parent == bdu.ROOT_ID) {
+        if is_system_path(path_bytes(t, dir).view_of()) { return .Some(.System) }
+    }
+    if dir == bdu.ROOT_ID { return kind_of_root(t.root_path) }
+    let name = name_bytes(t, dir)
+    let own = kind_of_folder(name, extension(name))
+    if own is .Some(_) { own } else { around }
+}
+
+/// The same answer for a scan that starts at `path`, from the path alone.
+priv fn kind_of_root(path: [u8]) -> Option<Kind> {
+    if is_system_path(path) { return .Some(.System) }
+    let out: Option<Kind> = .None
+    let i: u64 = 0
+    while i < path.len() {
+        let end = path.find_byte(i, path.len(), '/')
+        let own: Option<Kind> = if end > i { kind_of_folder(path[i..end], extension(path[i..end])) } else { .None }
+        if own is .Some(_) { out = own }
+        i = end + 1
+    }
+    out
+}
+
+/// What the folders from the scan's top down to `dir`, and `dir` itself, settle.
+pub fn kind_at(t: bdu.Tree, dir: bdu.NodeId) -> Option<Kind> {
+    let chain: Vec<bdu.NodeId> = [dir]
+    let cur = dir
+    while cur != bdu.ROOT_ID { cur = t.nodes[at(cur)].parent; chain.push(cur) }
+    let out: Option<Kind> = .None
+    for i in 0..chain.len() { out = kind_inside(t, chain[chain.len() - 1 - i], out) }
+    out
+}
+
+/// The kind of the biggest thing in a folder, following the biggest folder down.
+pub fn kind_of_most(t: bdu.Tree, dir: bdu.NodeId, around: Option<Kind>) -> Kind {
+    let cur = dir
+    let inside = around
+    loop {
+        if inside is .Some(k) && (k is .App | .System | .Image | .Video | .Audio | .Cache) { return k }
+        let best: Option<bdu.NodeId> = .None
+        let most: u64 = 0
+        for c in kids(t, cur) {
+            let n = t.nodes[at(c)]
+            if n.dsize > most && is_live(n) { most = n.dsize; best = .Some(c) }
+        }
+        let .Some(b) = best else { return inside ?? .Other }
+        if !(t.nodes[at(b)].flags.kind() is .Dir) { return kind_of(name_bytes(t, b), inside) }
+        inside = kind_inside(t, b, inside)
+        cur = b
+    }
+}

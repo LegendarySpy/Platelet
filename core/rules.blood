@@ -1,0 +1,268 @@
+/// What well-known files and folders are, and how careful to be with them. Fixed local rules:
+/// each says only what its name and place prove.
+namespace plat
+
+@derive(Copy, Eq, Ord, Show)
+pub enum Guard {
+    Normal
+    /// Whatever made it can usually make it again.
+    Rebuild
+    /// An app or macOS keeps it, and has a better way to change it.
+    Managed
+    /// macOS needs it where it is.
+    System
+}
+
+pub struct Rule {
+    /// `/a/b` and `~/a/b` name one place, `*.x` an extension and any other text a file or folder name.
+    pub at: str
+    pub guard: Guard
+    pub title: str
+    pub text: str
+    /// The app (bundle id) or settings page (`x-apple.` URL) that manages it.
+    pub opens: str = ""
+    /// Only this folder itself, not what is in it.
+    pub only: bool = false
+}
+
+const KEEP: str = "macOS expects this folder to be here."
+const SETTINGS_BACKUP: str = "x-apple.systempreferences:com.apple.Time-Machine-Settings.extension"
+const SETTINGS_ICLOUD: str = "x-apple.systempreferences:com.apple.systempreferences.AppleIDSettings:icloud"
+const SETTINGS_STORAGE: str = "x-apple.systempreferences:com.apple.settings.Storage"
+
+pub const RULES: [Rule; 117] = [
+    Rule { at: "/", guard: .System, title: "Volume", text: "The top of this disk.", only: true },
+    Rule { at: "/System", guard: .System, title: "macOS", text: "The operating system. It is sealed and read-only." },
+    Rule { at: "/System/Volumes/VM", guard: .System, title: "Virtual Memory", text: "Swap files and the sleep image. macOS grows and shrinks them as memory fills." },
+    Rule { at: "/System/Volumes/Preboot", guard: .System, title: "Startup Files", text: "Files this Mac needs to start up and unlock the disk." },
+    Rule { at: "/usr", guard: .System, title: "macOS", text: "Command-line parts of the operating system." },
+    Rule { at: "/usr/local", guard: .Managed, title: "Local Software", text: "Command-line tools installed on this Mac." },
+    Rule { at: "/bin", guard: .System, title: "macOS", text: "Command-line parts of the operating system." },
+    Rule { at: "/sbin", guard: .System, title: "macOS", text: "Command-line parts of the operating system." },
+    Rule { at: "/private", guard: .System, title: "System Data", text: "Databases, logs and temporary files macOS manages." },
+    Rule { at: "/private/var/folders", guard: .System, title: "Temporary Files", text: "Caches and temporary files macOS keeps for each user. It cleans them itself." },
+    Rule { at: "/private/var/vm", guard: .System, title: "Virtual Memory", text: "Swap files and the sleep image." },
+    Rule { at: "/dev", guard: .System, title: "Devices", text: "Not files. macOS shows hardware here." },
+    Rule { at: "/cores", guard: .System, title: "Core Dumps", text: "Where macOS writes the memory of crashed programs, when asked to." },
+    Rule { at: "/Library", guard: .Managed, title: "Library", text: "Settings and support files shared by every user of this Mac." },
+    Rule { at: "/Library/Apple", guard: .System, title: "macOS", text: "Parts of macOS that are updated on their own." },
+    Rule { at: "/Library/Updates", guard: .System, title: "Software Updates", text: "Updates macOS has downloaded." },
+    Rule { at: "/Library/Developer", guard: .Managed, title: "Developer Tools", text: "Command Line Tools and simulator runtimes. Xcode can remove runtimes it installed.", opens: "com.apple.dt.Xcode" },
+    Rule { at: "/Library/Caches", guard: .Rebuild, title: "Caches", text: "Temporary copies kept to save time. Apps normally make them again." },
+    Rule { at: "/Applications", guard: .System, title: "Applications", text: KEEP, only: true },
+    Rule { at: "/Users", guard: .System, title: "Users", text: KEEP, only: true },
+    Rule { at: "/Volumes", guard: .System, title: "Volumes", text: "Where macOS shows connected disks.", only: true },
+    Rule { at: "/opt", guard: .System, title: "Optional Software", text: "Holds tools such as Homebrew.", only: true },
+    Rule { at: "/opt/homebrew", guard: .Managed, title: "Homebrew", text: "Command-line software installed by Homebrew. The brew command adds and removes it." },
+    Rule { at: "~", guard: .System, title: "Home", text: "Your home folder.", only: true },
+    Rule { at: "~/Desktop", guard: .System, title: "Desktop", text: KEEP, only: true },
+    Rule { at: "~/Documents", guard: .System, title: "Documents", text: KEEP, only: true },
+    Rule { at: "~/Downloads", guard: .System, title: "Downloads", text: KEEP, only: true },
+    Rule { at: "~/Movies", guard: .System, title: "Movies", text: KEEP, only: true },
+    Rule { at: "~/Music", guard: .System, title: "Music", text: KEEP, only: true },
+    Rule { at: "~/Pictures", guard: .System, title: "Pictures", text: KEEP, only: true },
+    Rule { at: "~/Public", guard: .System, title: "Public", text: KEEP, only: true },
+    Rule { at: "~/Library", guard: .System, title: "Library", text: "Settings and data for your apps.", only: true },
+    Rule { at: "~/.Trash", guard: .System, title: "Trash", text: "Items you have put in the Trash. Empty it in Finder to free the space." },
+    Rule { at: "~/Library/Mail", guard: .Managed, title: "Mail", text: "Messages and attachments downloaded by Mail. Delete them in Mail.", opens: "com.apple.mail" },
+    Rule { at: "~/Library/Messages", guard: .Managed, title: "Messages", text: "Your conversations and their attachments. Delete them in Messages.", opens: "com.apple.MobileSMS" },
+    Rule { at: "~/Library/Keychains", guard: .Managed, title: "Keychains", text: "Saved passwords and keys. Without them you may be locked out of accounts." },
+    Rule { at: "~/Library/Calendars", guard: .Managed, title: "Calendars", text: "Calendar data kept by macOS.", opens: "com.apple.iCal" },
+    Rule { at: "~/Library/Photos", guard: .Managed, title: "Photos Data", text: "Support files for Photos." , opens: "com.apple.Photos" },
+    Rule { at: "~/Library/Safari", guard: .Managed, title: "Safari", text: "Bookmarks, history and other Safari data.", opens: "com.apple.Safari" },
+    Rule { at: "~/Library/Mobile Documents", guard: .Managed, title: "iCloud Drive", text: "Files synced with iCloud. Removing one here removes it from all your devices.", opens: SETTINGS_ICLOUD },
+    Rule { at: "~/Library/CloudStorage", guard: .Managed, title: "Cloud Storage", text: "Files synced by services such as Dropbox or Google Drive. Removing one here removes it everywhere." },
+    Rule { at: "~/Library/Containers", guard: .Managed, title: "App Data", text: "Documents and settings of sandboxed apps." },
+    Rule { at: "~/Library/Group Containers", guard: .Managed, title: "Shared App Data", text: "Data that apps from one developer share." },
+    Rule { at: "~/Library/Application Support", guard: .Managed, title: "Application Support", text: "Data apps need to work. Removing it can reset an app or lose what it stored." },
+    Rule { at: "~/Library/Application Support/MobileSync/Backup", guard: .Managed, title: "iPhone and iPad Backups", text: "Backups of your devices made on this Mac. Delete them from the device's page in Finder.", opens: "com.apple.finder" },
+    Rule { at: "~/Library/Application Support/Google/Chrome", guard: .Managed, title: "Chrome Profiles", text: "Bookmarks, history, logins and extensions for Chrome.", opens: "com.google.Chrome" },
+    Rule { at: "~/Library/Application Support/Firefox", guard: .Managed, title: "Firefox Profiles", text: "Bookmarks, history, logins and extensions for Firefox.", opens: "org.mozilla.firefox" },
+    Rule { at: "~/Library/Application Support/Arc", guard: .Managed, title: "Arc Profiles", text: "Spaces, history and logins for Arc.", opens: "company.thebrowser.Browser" },
+    Rule { at: "~/Library/Application Support/BraveSoftware", guard: .Managed, title: "Brave Profiles", text: "Bookmarks, history and logins for Brave.", opens: "com.brave.Browser" },
+    Rule { at: "~/Library/Application Support/Microsoft Edge", guard: .Managed, title: "Edge Profiles", text: "Bookmarks, history and logins for Edge.", opens: "com.microsoft.edgemac" },
+    Rule { at: "~/Library/Application Support/Steam", guard: .Managed, title: "Steam", text: "Installed games and Steam's own data. Uninstall games in Steam.", opens: "com.valvesoftware.steam" },
+    Rule { at: "~/Library/Application Support/minecraft", guard: .Managed, title: "Minecraft", text: "Worlds, mods and game files. Your saved worlds are in here." },
+    Rule { at: "~/Library/Application Support/AddressBook", guard: .Managed, title: "Contacts", text: "Contact data kept by macOS.", opens: "com.apple.AddressBook" },
+    Rule { at: "~/Library/Containers/com.docker.docker", guard: .Managed, title: "Docker", text: "Docker's images, containers and volumes. Remove them in Docker.", opens: "com.docker.docker" },
+    Rule { at: "~/Library/Preferences", guard: .Managed, title: "Preferences", text: "Settings for your apps." },
+    Rule { at: "~/Library/Developer", guard: .Managed, title: "Developer Data", text: "Data kept by Xcode and its simulators.", opens: "com.apple.dt.Xcode" },
+    Rule { at: "~/Library/Developer/Xcode/DerivedData", guard: .Rebuild, title: "Derived Data", text: "Build output and indexes. Xcode makes it again the next time you build.", opens: "com.apple.dt.Xcode" },
+    Rule { at: "~/Library/Developer/Xcode/Archives", guard: .Managed, title: "Xcode Archives", text: "Builds saved for release. Their symbols are needed to read crash reports from those releases.", opens: "com.apple.dt.Xcode" },
+    Rule { at: "~/Library/Developer/Xcode/iOS DeviceSupport", guard: .Rebuild, title: "Device Support", text: "Debug symbols copied from connected devices. Xcode copies them again when a device is connected." },
+    Rule { at: "~/Library/Developer/CoreSimulator", guard: .Managed, title: "Simulators", text: "Simulated devices and the apps installed on them. Remove them in Xcode.", opens: "com.apple.dt.Xcode" },
+    Rule { at: "~/Library/Caches", guard: .Rebuild, title: "Caches", text: "Temporary copies kept to save time. Apps normally make them again." },
+    Rule { at: "~/Library/Logs", guard: .Rebuild, title: "Logs", text: "Records of what apps did, useful for finding problems." },
+    Rule { at: "~/.ssh", guard: .Managed, title: "SSH Keys", text: "Keys that sign you in to servers. A lost key can't be made again." },
+    Rule { at: "~/.gnupg", guard: .Managed, title: "GnuPG Keys", text: "Encryption keys. A lost key can't be made again." },
+    Rule { at: "~/.ollama", guard: .Managed, title: "Ollama", text: "Models downloaded by Ollama. The ollama rm command removes one." },
+    Rule { at: "~/.lmstudio", guard: .Managed, title: "LM Studio", text: "Models and settings of LM Studio. Delete models in the app." },
+    Rule { at: "~/.cache/huggingface", guard: .Rebuild, title: "Hugging Face Cache", text: "Downloaded models and datasets. They download again when a tool asks for them." },
+    Rule { at: "~/.cache", guard: .Rebuild, title: "Caches", text: "Temporary copies kept by command-line tools." },
+    Rule { at: "~/.npm", guard: .Rebuild, title: "npm Cache", text: "Downloaded packages. npm downloads them again when needed." },
+    Rule { at: "~/.cargo/registry", guard: .Rebuild, title: "Cargo Registry", text: "Downloaded Rust packages. Cargo downloads them again when needed." },
+    Rule { at: "~/.gradle/caches", guard: .Rebuild, title: "Gradle Cache", text: "Downloaded packages and build output. Gradle makes it again." },
+    Rule { at: "~/.rustup", guard: .Managed, title: "Rust Toolchains", text: "Installed versions of Rust. The rustup command adds and removes them." },
+    Rule { at: "~/.bun/install/cache", guard: .Rebuild, title: "Bun Cache", text: "Downloaded packages. Bun downloads them again when needed." },
+    Rule { at: "~/go/pkg/mod", guard: .Rebuild, title: "Go Modules", text: "Downloaded Go packages. Go downloads them again when needed." },
+    Rule { at: "*.photoslibrary", guard: .Managed, title: "Photos Library", text: "Your photos and videos, kept by Photos. Delete pictures in Photos.", opens: "com.apple.Photos" },
+    Rule { at: "*.aplibrary", guard: .Managed, title: "Aperture Library", text: "A photo library made by Aperture." },
+    Rule { at: "*.musiclibrary", guard: .Managed, title: "Music Library", text: "Playlists and library data for Music.", opens: "com.apple.Music" },
+    Rule { at: "*.tvlibrary", guard: .Managed, title: "TV Library", text: "Library data for the TV app.", opens: "com.apple.TV" },
+    Rule { at: "*.imovielibrary", guard: .Managed, title: "iMovie Library", text: "Projects and imported video from iMovie.", opens: "com.apple.iMovieApp" },
+    Rule { at: "*.fcpbundle", guard: .Managed, title: "Final Cut Library", text: "Projects, media and render files from Final Cut Pro.", opens: "com.apple.FinalCut" },
+    Rule { at: "*.lrdata", guard: .Rebuild, title: "Lightroom Previews", text: "Previews Lightroom draws from your photos. It can build them again." },
+    Rule { at: "*.lrcat", guard: .Managed, title: "Lightroom Catalog", text: "Edits and organization of your photos in Lightroom Classic." },
+    Rule { at: "*.vmwarevm", guard: .Managed, title: "Virtual Machine", text: "A whole computer in one file, with everything stored on it. VMware Fusion manages it.", opens: "com.vmware.fusion" },
+    Rule { at: "*.pvm", guard: .Managed, title: "Virtual Machine", text: "A whole computer in one file, with everything stored on it. Parallels manages it.", opens: "com.parallels.desktop.console" },
+    Rule { at: "*.utm", guard: .Managed, title: "Virtual Machine", text: "A whole computer in one file, with everything stored on it. UTM manages it.", opens: "com.utmapp.UTM" },
+    Rule { at: "*.qcow2", guard: .Managed, title: "Virtual Disk", text: "The disk of a virtual machine." },
+    Rule { at: "*.vmdk", guard: .Managed, title: "Virtual Disk", text: "The disk of a virtual machine." },
+    Rule { at: "*.vdi", guard: .Managed, title: "Virtual Disk", text: "The disk of a VirtualBox machine." },
+    Rule { at: "Docker.raw", guard: .Managed, title: "Docker Disk", text: "One disk image holding every Docker image, container and volume. Free space in it with Docker.", opens: "com.docker.docker" },
+    Rule { at: "*.sparsebundle", guard: .Managed, title: "Disk Image", text: "A disk image that grows as it fills. Time Machine uses these for network backups." },
+    Rule { at: "*.backupbundle", guard: .Managed, title: "Time Machine Backup", text: "A Time Machine backup. Manage it in Time Machine settings.", opens: SETTINGS_BACKUP },
+    Rule { at: "Backups.backupdb", guard: .Managed, title: "Time Machine Backups", text: "Time Machine backups. Manage them in Time Machine settings.", opens: SETTINGS_BACKUP },
+    Rule { at: "*.keychain-db", guard: .Managed, title: "Keychain", text: "Saved passwords and keys." },
+    Rule { at: "*.1pux", guard: .Managed, title: "Password Export", text: "An unencrypted export from 1Password." },
+    Rule { at: "*.kdbx", guard: .Managed, title: "Password Database", text: "A KeePass password database." },
+    Rule { at: "node_modules", guard: .Rebuild, title: "Node Packages", text: "Packages this project uses. Its package manager downloads them again." },
+    Rule { at: "DerivedData", guard: .Rebuild, title: "Derived Data", text: "Build output and indexes. Xcode makes it again the next time you build." },
+    Rule { at: "__pycache__", guard: .Rebuild, title: "Python Cache", text: "Compiled Python files. Python makes them again." },
+    Rule { at: "Pods", guard: .Rebuild, title: "CocoaPods", text: "Packages this project uses. The pod install command downloads them again." },
+    Rule { at: "CachedData", guard: .Rebuild, title: "Cache", text: "Temporary copies an app keeps to save time." },
+    Rule { at: "Code Cache", guard: .Rebuild, title: "Cache", text: "Compiled scripts an app keeps to save time." },
+    Rule { at: "GPUCache", guard: .Rebuild, title: "Cache", text: "Compiled graphics code an app keeps to save time." },
+    Rule { at: ".git", guard: .Normal, title: "Git Repository", text: "The full history of this project. Work not pushed elsewhere exists only here." },
+    Rule { at: "swapfile0", guard: .System, title: "Swap File", text: "Memory macOS has moved to disk." },
+    Rule { at: "sleepimage", guard: .System, title: "Sleep Image", text: "A copy of memory, so the Mac can wake if its battery runs out." },
+    Rule { at: "*.app", guard: .Normal, title: "Application", text: "An app. Its settings and data are kept elsewhere and stay behind." },
+    Rule { at: "*.gguf", guard: .Normal, title: "GGUF Model", text: "Weights of a language model, in the format llama.cpp reads." },
+    Rule { at: "*.safetensors", guard: .Normal, title: "Safetensors Model", text: "Weights of a machine learning model." },
+    Rule { at: "*.dmg", guard: .Normal, title: "Disk Image", text: "A disk image, often used to deliver an app. Once the app is installed it isn't needed to run it." },
+    Rule { at: "*.iso", guard: .Normal, title: "Disk Image", text: "A copy of a disc or an installer for another system." },
+    Rule { at: "*.ipsw", guard: .Normal, title: "Device Firmware", text: "System software for an iPhone, iPad or Mac. Finder downloads it again for a restore." },
+    Rule { at: "*.xip", guard: .Normal, title: "Signed Archive", text: "A signed archive. Apple delivers Xcode this way." },
+    Rule { at: "*.xcarchive", guard: .Managed, title: "Xcode Archive", text: "A build saved for release, with the symbols its crash reports need.", opens: "com.apple.dt.Xcode" },
+    Rule { at: "*.simruntime", guard: .Managed, title: "Simulator Runtime", text: "A version of iOS or another system for the simulator. Remove it in Xcode.", opens: "com.apple.dt.Xcode" },
+    Rule { at: "*.logicx", guard: .Normal, title: "Logic Project", text: "A Logic Pro project and its recordings." },
+    Rule { at: "*.crdownload", guard: .Normal, title: "Unfinished Download", text: "A download that hasn't finished." },
+    Rule { at: "*.pack", guard: .Normal, title: "Git Pack", text: "Compressed history of a Git repository." },
+]
+
+@derive(Copy)
+pub struct Note {
+    pub guard: Guard
+    /// The rule that says what this is, and whether it is about this very item or a folder above it.
+    pub rule: Option<u64> = .None
+    pub exact: bool = false
+    /// The rule that set `guard`.
+    pub because: Option<u64> = .None
+}
+
+/// Whether a place rule names absolute path `p`.
+priv fn names_place(at: str, home: str, p: [u8]) -> bool {
+    let a: [u8] = at
+    if a[0] == '~' {
+        let h: [u8] = home
+        return p.len() == h.len() + a.len() - 1 && std.bytes.eq(p[..h.len()], h) && std.bytes.eq(p[h.len()..], a[1..])
+    }
+    std.bytes.eq(p, a)
+}
+
+/// The rule for one path on its own, if there is one.
+priv fn rule_for(p: [u8], home: str) -> Option<u64> {
+    let slash = p.len()
+    while slash > 0 && p[slash - 1] != '/' { slash -= 1 }
+    let name = p[slash..]
+    let ext = extension(name)
+    for i in 0..RULES.len() {
+        let a: [u8] = RULES[i].at
+        let hit = if a[0] == '/' || a[0] == '~' { names_place(RULES[i].at, home, p) }
+            else if a[0] == '*' { ext.len() + 2 == a.len() && std.bytes.eq(a[2..], ext) }
+            else { std.bytes.eq(name, a) }
+        if hit { return .Some(i) }
+    }
+    .None
+}
+
+/// What `path` is and how careful to be with it. `home` is the user's home folder.
+pub fn look_up(path: [u8], home: str) -> Note {
+    let note = Note { guard: .Normal }
+    let end = path.len()
+    let first = true
+    let settled = false
+    while end > 0 {
+        if rule_for(path[..end], home) is .Some(i) {
+            let applies = first || !RULES[i].only
+            if applies {
+                if note.rule is .None && (first || RULES[i].guard != .Normal) { note.rule = .Some(i); note.exact = first }
+                let a: [u8] = RULES[i].at
+                let known_place = a[0] == '/' || a[0] == '~'
+                if RULES[i].guard > note.guard && !(settled && RULES[i].guard == .Managed) { note.guard = RULES[i].guard; note.because = .Some(i) }
+                // A cache at a known place is one even inside a folder an app manages.
+                if known_place && note.guard == .Rebuild { settled = true }
+            }
+        }
+        // `/usr/local` and other people's folders inside a guarded one start afresh.
+        if std.bytes.eq(path[..end], b"/usr/local") { break }
+        first = false
+        while end > 0 && path[end - 1] != '/' { end -= 1 }
+        if end > 1 { end -= 1 } else if end == 1 { if path.len() == 1 { break }; end = 0 }
+    }
+    // The top folders of a volume or of another account.
+    if note.guard != .System && is_account_or_volume(path) { note.guard = .System; note.because = .None }
+    note
+}
+
+priv fn is_account_or_volume(p: [u8]) -> bool {
+    for top in ["/Users/", "/Volumes/"] {
+        if p.len() > top.len() && std.bytes.eq(p[..top.len()], top) && p.find_byte(top.len(), p.len(), '/') == p.len() { return true }
+    }
+    false
+}
+
+/// What makes a folder risky to move because of something inside it.
+pub struct Inside {
+    pub guard: Guard = .Normal
+    /// Titles of the guarded things found, each once.
+    pub found: Vec<str> = []
+    pub unread: u64 = 0
+    pub cloud: u64 = 0
+}
+
+pub fn look_inside(t: bdu.Tree, id: bdu.NodeId, home: str) -> Inside {
+    let out = Inside {}
+    let top = path_bytes(t, id)
+    for r in RULES {
+        let a: [u8] = r.at
+        if r.guard < Guard.Managed || !(a[0] == '/' || a[0] == '~') { continue }
+        let full = std.bytes.Bytes.new()
+        if a[0] == '~' { full.push_str(home); full.push_bytes(a[1..]) } else { full.push_bytes(a) }
+        if full.len() > top.len() && under(full.view_of(), top.view_of()) && find(t, full.view_of()) is .Some(_) { note_inside(mut out, r) }
+    }
+    let stack: Vec<bdu.NodeId> = [id]
+    while (try stack.pop()).ok() is .Some(cur) {
+        let n = t.nodes[at(cur)]
+        if !is_live(n) { continue }
+        if n.flags.has(bdu.FLAG_READ_ERR) { out.unread += 1 }
+        if n.flags.has(bdu.FLAG_DATALESS) { out.cloud += 1 }
+        if cur != id {
+            let ext = extension(name_bytes(t, cur))
+            if ext != "" {
+                for r in RULES {
+                    let a: [u8] = r.at
+                    if a[0] == '*' && r.guard >= Guard.Managed && ext.len() + 2 == a.len() && std.bytes.eq(a[2..], ext) { note_inside(mut out, r) }
+                }
+            }
+        }
+        for c in kids(t, cur) { stack.push(c) }
+    }
+    out
+}
+
+priv fn note_inside(mut out: Inside, r: Rule) {
+    if r.guard > out.guard { out.guard = r.guard }
+    for f in out.found { if f == r.title { return } }
+    out.found.push(r.title.clone())
+}

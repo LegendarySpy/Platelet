@@ -1,0 +1,216 @@
+/// The treemap: squarified rectangles whose areas follow size, folders inside folders. Anything
+/// too small to see is gathered into one cell per folder, so no bytes go missing.
+namespace plat
+
+@derive(Copy, Eq, Show)
+pub enum Shape {
+    File
+    /// A folder or package drawn as one block.
+    Folder
+    /// A folder with its contents drawn in it, under a title strip when `titled`.
+    Open { titled: bool }
+    /// The smaller items of folder `node`, all but its `skip` biggest.
+    Rest
+}
+
+@derive(Copy)
+pub struct Cell {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub node: bdu.NodeId
+    pub skip: u32 = 0
+    pub count: u32 = 0
+    pub bytes: u64
+    /// The first cell after this one that is not inside it.
+    pub end: u32 = 0
+    pub depth: u16 = 0
+    pub kind: Kind = .Other
+    pub shape: Shape = .File
+}
+
+/// A folder to fill the map with, or only its smaller items.
+@derive(Copy, Eq)
+pub struct Place { pub node: bdu.NodeId, pub skip: u32 = 0 }
+
+pub const TITLE_H: f32 = 17.0
+/// The smallest cell drawn on its own, in square points.
+const LEAST: f64 = 14.0
+const DEEPEST: u16 = 48
+
+pub struct Layout { pub cells: Vec<Cell> = [], pub total: u64 = 0 }
+
+@derive(Copy)
+priv struct Item { priv bytes: u64, priv node: bdu.NodeId, priv skip: u32 = 0, priv count: u32 = 0 }
+@derive(Copy)
+priv struct Room { priv x: f64, priv y: f64, priv w: f64, priv h: f64 }
+
+/// Lays `place` out over `w` by `h` points. With `only`, the map holds search matches alone.
+pub fn lay_out(t: bdu.Tree, place: Place, only: Option<Matches>, w: f32, h: f32) -> Layout {
+    let l = Layout {}
+    let around = kind_at(t, place.node)
+    fill(mut l, t, only, place, Room { x: 0.0, y: 0.0, w: w.to_f64(), h: h.to_f64() }, 0, around)
+    for i in 0..l.cells.len() { if l.cells[i].depth == 0 { l.total += l.cells[i].bytes } }
+    l
+}
+
+@inline
+pub fn weight(t: bdu.Tree, only: Option<Matches>, id: bdu.NodeId) -> u64 {
+    let n = t.nodes[at(id)]
+    if !is_live(n) { return 0 }
+    match only { .None => n.dsize, .Some(m) => m.bytes_of(t, id) }
+}
+
+/// A folder's children worth `least` bytes or more, biggest first, and how much the others hold.
+/// Equal sizes keep the tree's order, so the same place always lists the same way.
+pub fn biggest(t: bdu.Tree, only: Option<Matches>, dir: bdu.NodeId, least: u64) -> (Vec<(u64, bdu.NodeId)>, Rest) {
+    let out: Vec<(u64, bdu.NodeId)> = []
+    let rest = Rest {}
+    for c in kids(t, dir) {
+        let b = weight(t, only, c)
+        if b >= least && b > 0 { out.push((b, c)) } else if b > 0 { rest.bytes += b; rest.count += 1 }
+    }
+    out.sort_by { (a: (u64, bdu.NodeId), b: (u64, bdu.NodeId)) -> Ordering => b.0.cmp(a.0).then(a.1.raw.cmp(b.1.raw)) }
+    (out, rest)
+}
+
+@derive(Copy)
+pub struct Rest { pub bytes: u64 = 0, pub count: u32 = 0 }
+
+priv fn fill(mut l: Layout, t: bdu.Tree, only: Option<Matches>, place: Place, room: Room, depth: u16, around: Option<Kind>) {
+    if room.w < 1.0 || room.h < 1.0 { return }
+    let area = room.w * room.h
+    let items: Vec<Item> = []
+    let sum: u64 = 0
+    if place.skip == 0 {
+        for c in kids(t, place.node) { sum += weight(t, only, c) }
+        if sum == 0 { return }
+        let least = (LEAST * sum.to_f64() / area).to_u64() + 1
+        let (big, rest) = biggest(t, only, place.node, least)
+        for (b, c) in big { items.push(Item { bytes: b, node: c }) }
+        add_rest(mut items, place.node, big.len().to_u32(), rest)
+    } else {
+        let (all, _) = biggest(t, only, place.node, 1)
+        let from = place.skip.to_u64()
+        for i in from..all.len() { sum += all[i].0 }
+        if sum == 0 { return }
+        let least = (LEAST * sum.to_f64() / area).to_u64() + 1
+        let rest = Rest {}
+        let shown: u64 = from
+        for i in from..all.len() {
+            if all[i].0 >= least || i < from + 16 { items.push(Item { bytes: all[i].0, node: all[i].1 }); shown = i + 1 } else { rest.bytes += all[i].0; rest.count += 1 }
+        }
+        add_rest(mut items, place.node, shown.to_u32(), rest)
+    }
+    squarify(mut l, t, only, items, sum, room, depth, around)
+}
+
+/// Puts the gathered small items where their combined size belongs in the order.
+priv fn add_rest(mut items: Vec<Item>, dir: bdu.NodeId, skip: u32, rest: Rest) {
+    if rest.bytes == 0 { return }
+    let i = items.len()
+    items.push(Item { bytes: rest.bytes, node: dir, skip, count: rest.count })
+    while i > 0 && items[i - 1].bytes < rest.bytes {
+        let a = items[i - 1]
+        items[i - 1] = items[i]
+        items[i] = a
+        i -= 1
+    }
+}
+
+/// Squarified treemap (Bruls, Huizing and van Wijk, 2000): fills rows along the shorter side and
+/// ends each row when one more item would make its cells longer and thinner.
+priv fn squarify(mut l: Layout, t: bdu.Tree, only: Option<Matches>, items: [Item], sum: u64, room: Room, depth: u16, around: Option<Kind>) {
+    let scale = room.w * room.h / sum.to_f64()
+    let left = room
+    let i: u64 = 0
+    while i < items.len() {
+        let side = if left.w < left.h { left.w } else { left.h }
+        if side <= 0.0 { return }
+        let first = items[i].bytes.to_f64() * scale
+        let row = first
+        let n: u64 = 1
+        let worst = ratio(side, row, first, first)
+        while i + n < items.len() {
+            let next = items[i + n].bytes.to_f64() * scale
+            let r = ratio(side, row + next, first, next)
+            if r > worst { break }
+            row += next
+            worst = r
+            n += 1
+        }
+        let thick = row / side
+        let along: f64 = 0.0
+        for k in i..(i + n) {
+            let len = items[k].bytes.to_f64() * scale / thick
+            let r = if left.w < left.h { Room { x: left.x + along, y: left.y, w: len, h: thick } } else { Room { x: left.x, y: left.y + along, w: thick, h: len } }
+            put(mut l, t, only, items[k], r, depth, around)
+            along += len
+        }
+        left = if left.w < left.h { Room { y: left.y + thick, h: left.h - thick, ..left } } else { Room { x: left.x + thick, w: left.w - thick, ..left } }
+        i += n
+    }
+}
+
+/// How far the worst cell of a row is from square: `row` area on `side`, holding `big` to `small`.
+@inline
+priv fn ratio(side: f64, row: f64, big: f64, small: f64) -> f64 {
+    let a = side * side * big / (row * row)
+    let b = row * row / (side * side * small)
+    if a > b { a } else { b }
+}
+
+priv fn put(mut l: Layout, t: bdu.Tree, only: Option<Matches>, it: Item, r: Room, depth: u16, around: Option<Kind>) {
+    let i = l.cells.len()
+    let cell = Cell { x: r.x.to_f32(), y: r.y.to_f32(), w: r.w.to_f32(), h: r.h.to_f32(), node: it.node, skip: it.skip, count: it.count, bytes: it.bytes, depth }
+    if it.skip > 0 || it.count > 0 {
+        cell.shape = .Rest
+        cell.kind = around ?? .Other
+    } else if !(t.nodes[at(it.node)].flags.kind() is .Dir) {
+        cell.kind = kind_of(name_bytes(t, it.node), around)
+    } else {
+        let inside = kind_inside(t, it.node, around)
+        let closed = depth >= DEEPEST || r.w < 12.0 || r.h < 12.0 || r.w * r.h < 320.0 || is_package(extension(name_bytes(t, it.node)))
+        if closed {
+            cell.shape = .Folder
+            cell.kind = kind_of_most(t, it.node, inside)
+        } else {
+            let titled = r.w >= 56.0 && r.h >= 40.0
+            cell.shape = .Open { titled }
+            cell.kind = inside ?? .Other
+            l.cells.push(cell)
+            let edge: f64 = if titled { 2.0 } else { 1.0 }
+            let top: f64 = if titled { TITLE_H.to_f64() } else { 1.0 }
+            fill(mut l, t, only, Place { node: it.node }, Room { x: r.x + edge, y: r.y + top, w: r.w - 2.0 * edge, h: r.h - top - edge }, depth + 1, inside)
+            l.cells[i].end = l.cells.len().to_u32()
+            return
+        }
+    }
+    cell.end = (i + 1).to_u32()
+    l.cells.push(cell)
+}
+
+/// The innermost cell at a point.
+pub fn Layout.hit(l: Layout, x: f32, y: f32) -> Option<u64> {
+    let found: Option<u64> = .None
+    let i: u64 = 0
+    while i < l.cells.len() {
+        let c = l.cells[i]
+        if x >= c.x && y >= c.y && x < c.x + c.w && y < c.y + c.h { found = .Some(i); i += 1 } else { i = c.end.to_u64() }
+    }
+    found
+}
+
+/// The cell that shows `id`: its own, or the smallest one it is somewhere inside.
+pub fn Layout.cell_of(l: Layout, t: bdu.Tree, id: bdu.NodeId) -> Option<u64> {
+    let cur = id
+    loop {
+        for i in 0..l.cells.len() { if l.cells[i].node == cur && !(l.cells[i].shape is .Rest) { return .Some(i) } }
+        if cur == bdu.ROOT_ID { return .None }
+        let up = t.nodes[at(cur)].parent
+        // Not drawn itself, so it is among its folder's smaller items when the folder is open.
+        for i in 0..l.cells.len() { if l.cells[i].node == up && (l.cells[i].shape is .Rest) { return .Some(i) } }
+        cur = up
+    }
+}

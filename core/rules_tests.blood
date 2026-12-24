@@ -1,0 +1,55 @@
+namespace plat.rules_tests
+
+fn guard(p: str) -> plat.Guard { plat.look_up(p, "/Users/me").guard }
+fn title(p: str) -> str {
+    match plat.look_up(p, "/Users/me").rule { .Some(i) => plat.RULES[i].title.clone(), .None => "" }
+}
+
+test "macOS and the folders it needs are System" {
+    for p in ["/", "/System", "/System/Library/Fonts", "/usr/bin/true", "/private/var/db", "/Applications", "/Users", "/Users/me", "/Users/you", "/Users/me/Library", "/Users/me/Documents", "/Volumes/Backup", "/bin", "/Library/Apple/System"] {
+        assert guard(p) == .System
+    }
+}
+
+test "what apps keep is Managed, down to its contents" {
+    for p in ["/Users/me/Library/Mail/V10/x.emlx", "/Users/me/Pictures/Photos Library.photoslibrary", "/Users/me/Pictures/Photos Library.photoslibrary/originals/0/a.heic", "/Users/me/Library/Application Support/Foo",
+        "/Users/me/VMs/w.utm/Data/disk.qcow2", "/Library/Fonts/A.ttf", "/usr/local/bin/tool", "/Users/me/.ssh/id_ed25519", "/Users/me/Library/Mobile Documents/a"] {
+        assert guard(p) == .Managed
+    }
+}
+
+test "ordinary files are Normal and rebuildable ones say so" {
+    for p in ["/Users/me/Documents/report.pdf", "/Applications/Thing.app", "/Users/me/Downloads/x.dmg", "/Users/me/Library2/a", "/Volumes/Backup/a.txt", "/Systemic/a"] { assert guard(p) == .Normal }
+    for p in ["/Users/me/code/app/node_modules/left-pad", "/Users/me/Library/Caches/Foo", "/Users/me/Library/Developer/Xcode/DerivedData"] {
+        assert guard(p) == .Rebuild
+    }
+}
+
+test "the closest rule explains" {
+    assert title("/Users/me/Library/Developer/Xcode/DerivedData/App-x") == "Derived Data"
+    assert title("/Users/me/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw") == "Docker Disk"
+    assert title("/Users/me/Library/Application Support/MobileSync/Backup") == "iPhone and iPad Backups"
+    assert title("/Users/me/a.gguf") == "GGUF Model"
+    assert title("/Users/me/Documents/a.txt") == ""
+    assert title("/Applications/Thing.app/Contents/MacOS/Thing") == ""
+}
+
+test "a folder is as risky as what is in it" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+        let tmp = std.test.TempDir.with_prefix("plat")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        std.sys.Fs.make_dir_all("$home/Stuff/Old.photoslibrary/originals")?
+        std.sys.Fs.make_dir_all("$home/Library/Mail")?
+        std.sys.Fs.make_dir_all("$home/Plain/sub")?
+        let t = plat.tree_tests.scan(home)
+        let .Some(stuff) = plat.find(t, "$home/Stuff") else { assert false; return }
+        let .Some(plain) = plat.find(t, "$home/Plain") else { assert false; return }
+        let a = plat.look_inside(t, stuff, home)
+        assert a.guard == .Managed && a.found == ["Photos Library"]
+        assert plat.look_inside(t, plain, home).guard == .Normal
+        let whole = plat.look_inside(t, bdu.ROOT_ID, home)
+        assert whole.guard == .System
+        assert whole.found.contains("Mail")
+    }
+}

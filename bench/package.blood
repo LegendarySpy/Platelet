@@ -1,0 +1,11 @@
+/// Measures the parts that have to be quick, with no window: `blood build plat.bench.main`.
+Package {
+    name: "bench"
+    entry: "plat.bench.main"
+    deps: [
+        Dep { name: "core", caps: [.Env, .Fs, .Tty, .Stdio, .Scheduler, .Clock, .Process], allow_ffi: true }
+        Dep { name: "bdu", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "0d07ddcf89721ce27cff19f8a346029fc0f28937", path: "apps/bdu" }, caps: [.Env, .Fs, .Tty, .Stdio, .Scheduler, .Clock, .Process], allow_ffi: true }
+        Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }
+    ]
+    ffi: Ffi {}
+}

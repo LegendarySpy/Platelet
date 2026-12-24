@@ -1,0 +1,145 @@
+/// The scan worker. It walks a folder in short timed steps with bdu's parallel walker and hands
+/// each step's entries to whoever owns the tree, so the window can show a scan while it runs.
+namespace plat
+
+/// How long one step gathers before the window sees it.
+const STEP_NS: u64 = 100_000_000u64
+/// Descriptors the window and its system frameworks keep for themselves.
+const FD_RESERVE: u64 = 256u64
+
+pub enum Job {
+    /// Walk everything below `path`.
+    Tree { gen: u32, path: std.bytes.Bytes, skip: Vec<str>, cross: bool }
+    /// Read only the folders named, without descending.
+    List { gen: u32, dirs: Vec<Stale> }
+    Quit
+}
+
+/// A folder whose own entries may have changed.
+pub struct Stale { pub node: bdu.NodeId, pub path: std.bytes.Bytes }
+
+pub enum Found {
+    Begin { gen: u32, tree: bdu.Tree }
+    More { gen: u32, step: Step }
+    Done { gen: u32 }
+    Listed { gen: u32, dirs: Vec<Listing> }
+}
+
+pub struct Step { pub sinks: Vec<bdu.TreeSink>, pub tickets: u32 }
+
+/// One folder read again. `gone` when it could not be opened any more.
+pub struct Listing { pub node: bdu.NodeId, pub path: std.bytes.Bytes, pub sink: bdu.TreeSink, pub gone: bool }
+
+/// `path/` patterns the walk must not enter. Glob characters in a mount point's name match any
+/// one character, so an odd name still excludes itself.
+priv fn skip_globs(skip: Vec<str>) -> Vec<walk.Glob> {
+    let out: Vec<walk.Glob> = []
+    for p in skip {
+        let pat = ""
+        for ch in p.chars() {
+            if ch == '*' || ch == '?' || ch == '[' || ch == ']' || ch == '{' || ch == '}' || ch == '\\' || ch == '!' { pat.push("?") } else { pat.push_char(ch) }
+        }
+        out.push(walk.Glob.parse(pat))
+    }
+    out
+}
+
+priv struct WorkerOut { priv sink: bdu.TreeSink, priv left: Vec<walk.DirJob> }
+
+/// Walks for up to `STEP_NS`, or to the end.
+priv fn step(mut sc: bdu.Scanner, plan: walk.FdPlan) -> Step needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys } {
+    let sinks: Vec<bdu.TreeSink> = []
+    let deadline = std.perf.now_ns() + STEP_NS
+    let quiet = bdu.SlowProgress.new(plan.workers, 0u64, 0u64, false)
+    let root_dev = sc.root_dev
+    let opts = sc.opts.clone_opts()
+    opts.stat_workers = 1u64
+    while !sc.pending.is_empty() && std.perf.now_ns() < deadline {
+        // A lone directory is read on every core at once; it may be one huge flat folder.
+        let wide = sc.opts.clone_opts()
+        wide.stat_workers = plan.workers
+        let first = bdu.TreeSink.new(sc.opts.clone_opts())
+        let ws = bdu.WorkerScratch.new()
+        bdu.peel_root_chain_into<bdu.TreeSink, bdu.NoOpenHook>(wide, root_dev, deadline, quiet, bdu.NoOpenHook {}, mut sc.pending, mut sc.next_ticket, mut ws, mut first)
+        sinks.push(move first)
+        if sc.pending.is_empty() { break }
+        let seeds = move sc.pending
+        sc.pending = []
+        let sh = walk.StealShared.new(mut seeds, sc.next_ticket, plan.workers, deadline)
+        let outs = std.tasks.run_workers<WorkerOut>(plan.workers, |k: u64| -> WorkerOut {
+            let (sink, left) = bdu.run_walk_worker<bdu.TreeSink>(k, opts, root_dev, plan.pin_budget, sh, quiet, move bdu.TreeSink.new(opts.clone_opts()))
+            WorkerOut { sink, left }
+        })
+        let (next, queued) = walk.StealShared.finish(move sh)
+        sc.next_ticket = next
+        for j in move queued { sc.pending.push(j) }
+        for o in move outs {
+            let WorkerOut { sink, left } = move o
+            sinks.push(move sink)
+            for j in move left { sc.pending.push(j) }
+        }
+    }
+    bdu.SlowProgress.close(move quiet)
+    Step { sinks, tickets: sc.next_ticket }
+}
+
+/// Reads one folder's own entries.
+pub fn list_one(move d: Stale) -> Listing needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys } {
+    let Stale { node, path } = move d
+    let opts = bdu.ScanOpts.default()
+    let sink = bdu.TreeSink.new(opts.clone_opts())
+    let probe = bdu.probe_root_bytes_with_hook<bdu.NoOpenHook>(path.view_of(), opts, true, bdu.NoOpenHook {})
+    if !probe.can_open_dir { return Listing { node, path, sink, gone: true } }
+    let job = bdu.make_root_job_bytes(path.view_of(), probe)
+    let ws = bdu.WorkerScratch.new()
+    let gone = false
+    try {
+        let dir = std.os.DirFd.open_dir_nofollow_bytes(path.view_of())?
+        let own = bdu.RawDirMeta { own_dsize: probe.own_d, own_asize: probe.own_a, dev: probe.root_dev, mtime: probe.mtime, read_err: false, ino: probe.root_ino }
+        let _ = bdu.walk_dir_into<bdu.TreeSink>(opts, dir, mut job, probe.root_dev, own, mut ws, mut sink)
+        std.os.DirFd.close_quiet(move dir)
+        sink.end_dir(job, 0u32, 0u32)
+    } catch { std.os.Errno { .. } => { gone = true } }
+    Listing { node, path, sink, gone }
+}
+
+/// One byte on `fd` turns the window's loop. A full pipe already has a wake waiting in it.
+priv fn wake(fd: i32) needs { std.os.Libc } {
+    try { std.os.write_raw_all(fd, [1])? } catch { std.os.Errno { .. } => () }
+}
+
+/// Runs jobs until `Quit`. A job stops early when `newest` moves past its generation. A byte
+/// on `wake_fd` tells the window that `out` has something for it.
+pub fn run_scanner(jobs: std.sync.Channel<Job>, out: std.sync.Channel<Found>, newest: std.sync.Atomic<u32>, wake_fd: i32) needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys } {
+    let plan = walk.compute_fd_plan_reserved(0u64, FD_RESERVE)
+    loop {
+        let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => return }
+        match move job {
+            .Quit => return
+            .Tree { gen, path, skip, cross } => {
+                let opts = bdu.ScanOpts.default()
+                opts.one_file_system = !cross
+                opts.excludes = skip_globs(skip)
+                let (tree, sc) = bdu.Scanner.start_bytes(path.view_of(), move opts)
+                let _ = out.send(Found.Begin { gen, tree })
+                wake(wake_fd)
+                while !sc.pending.is_empty() && newest.load(std.sync.Ordering.Acquire) == gen {
+                    let s = step(mut sc, plan)
+                    let _ = out.send(Found.More { gen, step: s })
+                    wake(wake_fd)
+                }
+                let _ = out.send(Found.Done { gen })
+                wake(wake_fd)
+            }
+            .List { gen, dirs } => {
+                let got: Vec<Listing> = []
+                for d in move dirs {
+                    if newest.load(std.sync.Ordering.Acquire) != gen { break }
+                    got.push(list_one(move d))
+                }
+                let _ = out.send(Found.Listed { gen, dirs: got })
+                wake(wake_fd)
+            }
+        }
+    }
+}

@@ -1,0 +1,37 @@
+namespace plat.words_tests
+
+test "sizes, counts, shares and dates" {
+    assert plat.size_text(0) == "Zero KB"
+    assert plat.size_text(999) == "999 bytes"
+    assert plat.size_text(1000) == "1 KB"
+    assert plat.size_text(14_800_000_000) == "14.8 GB"
+    assert plat.size_text(999_960_000) == "1 GB"
+    assert plat.size_text(1_050_000_000_000) == "1.05 TB"
+    assert plat.size_text(1_500_000_000_000) == "1.5 TB"
+    assert plat.count_text(0) == "0"
+    assert plat.count_text(1_204_331) == "1,204,331"
+    assert plat.count_text(120) == "120"
+    assert plat.share_text(1, 1_000_000) == "<0.1%"
+    assert plat.share_text(124, 1000) == "12.4%"
+    assert plat.share_text(5, 5) == "100%"
+    assert plat.date_text(0, 0) == "Jan 1, 1970"
+    assert plat.date_text(1_798_070_400, 0) == "Dec 24, 2026"
+    assert plat.date_text(951_782_400, 0) == "Feb 29, 2000"
+    assert plat.date_text(0, -18_000) == "Dec 31, 1969"
+}
+
+test "kinds come from the name, then the folder" {
+    assert plat.extension(b"Archive.TAR") == "tar"
+    assert plat.extension(b".zshrc") == ""
+    assert plat.extension(b"no dot") == ""
+    assert plat.extension(b"v1. final notes") == ""
+    assert plat.kind_of(b"clip.MOV", .None) is .Video
+    assert plat.kind_of(b"clip.mov", .Some(.App)) is .App
+    assert plat.kind_of(b"llama.gguf", .Some(.Cache)) is .Model
+    assert plat.kind_of_folder(b"Xcode.app", "app") is .Some(.App)
+    assert plat.kind_of_folder(b"node_modules", "") is .Some(.Code)
+    assert plat.kind_of_folder(b"Notes", "") is .None
+    assert plat.is_system_path(b"/System/Library")
+    assert !plat.is_system_path(b"/Systems")
+    assert !plat.is_system_path(b"/usr/local/bin")
+}

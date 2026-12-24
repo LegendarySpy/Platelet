@@ -1,0 +1,229 @@
+/// The saved index: one file per scanned folder holding its tree, so the map is there at once
+/// next time. It has names, sizes and dates, never contents. Entries go out folder by folder from
+/// the top, so a folder's children are together and numbering them again on reading costs nothing.
+///
+/// Layout, little-endian: `MAGIC`, `VERSION` u32, `Stamp`, devices, root, entries, then
+/// a tail of entry count u32, folder count u32, name bytes u64 and a hash of all of it before.
+namespace plat
+
+const MAGIC: u64 = 0x5844_4954_414C_5001
+const VERSION: u32 = 1
+const TAIL: u64 = 24
+
+/// Where file system events had got to when the tree was last right, and whose events those were.
+@derive(Copy, Eq)
+pub struct Stamp {
+    pub event: u64 = 0
+    /// The volume's event journal.
+    pub journal_hi: u64 = 0
+    pub journal_lo: u64 = 0
+    pub taken: i64 = 0
+    /// The scan crossed into the other volumes macOS shows as part of `/`.
+    pub cross: bool = false
+}
+
+/// Writes a tree in slices, so saving never holds the window up. The tree must not change between
+/// them; start again if it does.
+pub struct Saver {
+    priv dirs: Vec<bdu.NodeId>
+    priv next: u64 = 0
+    priv hash: u64 = 0
+    priv nodes: u32 = 1
+    priv names: u64 = 0
+    /// Written but not handed out yet: less than a word is left here between slices.
+    priv out: std.bytes.Bytes
+}
+
+@overflow(wrap)
+priv fn mix(h: u64, w: u64) -> u64 {
+    let x = (h ^ w) * 0x9E37_79B9_7F4A_7C15
+    x ^ (x >> 32)
+}
+
+priv fn hash_of(start: u64, d: [u8]) -> u64 {
+    let h = start
+    let i: u64 = 0
+    while i + 8 <= d.len() { h = mix(h, std.bytes.load_u64_le(d, i)); i += 8 }
+    h
+}
+
+pub fn Saver.new(t: bdu.Tree, s: Stamp) -> Saver {
+    let out = std.bytes.Bytes.new()
+    out.push_u64_le(MAGIC)
+    out.push_u32_le(VERSION)
+    out.push_u32_le(if s.cross { 1 } else { 0 })
+    for v in [s.event, s.journal_hi, s.journal_lo, s.taken.to_u64()] { out.push_u64_le(v) }
+    out.push_u32_le(t.devs.len().to_u32())
+    for d in t.devs { out.push_u64_le(d) }
+    let root = path_bytes(t, bdu.ROOT_ID)
+    out.push_u32_le(root.len().to_u32())
+    out.push_bytes(root.view_of())
+    let n = t.nodes[0]
+    out.push_u16_le(n.flags.bits)
+    out.push_u64_le(n.dsize)
+    out.push_u64_le(n.asize)
+    push_dir(mut out, t, bdu.ROOT_ID)
+    Saver { dirs: [bdu.ROOT_ID], hash: MAGIC, out }
+}
+
+priv fn push_dir(mut out: std.bytes.Bytes, t: bdu.Tree, id: bdu.NodeId) {
+    let m = t.dirs[t.nodes[at(id)].aux.to_u64()]
+    let count: u32 = 0
+    for c in kids(t, id) { if !t.nodes[at(c)].flags.has(bdu.FLAG_DELETED) { count += 1 } }
+    out.push_u32_le(count)
+    out.push_u32_le(m.dev_idx)
+    out.push_u64_le(m.mtime.to_u64())
+    out.push_u64_le(m.ino)
+    out.push_u64_le(m.own_dsize)
+    out.push_u64_le(m.own_asize)
+    out.push_u64_le(m.items)
+}
+
+/// Adds about `budget` more entries' bytes to `file`; `true` when that completes it.
+pub fn Saver.more(mut s: Saver, t: bdu.Tree, budget: u64, mut file: std.bytes.Bytes) -> bool {
+    let left = budget
+    while s.next < s.dirs.len() && left > 0 {
+        let dir = s.dirs[s.next]
+        s.next += 1
+        for c in kids(t, dir) {
+            let n = t.nodes[at(c)]
+            if n.flags.has(bdu.FLAG_DELETED) { continue }
+            let name = name_bytes(t, c)
+            s.out.push_u16_le(n.flags.bits)
+            s.out.push_u16_le(n.name_len)
+            s.out.push_u64_le(n.dsize)
+            s.out.push_u64_le(n.asize)
+            if n.flags.kind() is .Dir {
+                push_dir(mut s.out, t, c)
+                s.dirs.push(c)
+            } else if is_link(n) && is_live(n) {
+                let r = t.hl.recs[n.aux.to_u64()]
+                s.out.push_u32_le(r.dev_idx)
+                s.out.push_u32_le(r.nlink)
+                s.out.push_u64_le(r.ino)
+                s.out.push_u64_le(r.dsize)
+                s.out.push_u64_le(r.asize)
+            } else { s.out.push_u32_le(n.aux) }
+            s.out.push_bytes(name)
+            s.nodes += 1
+            s.names += name.len()
+            if left > 0 { left -= 1 }
+        }
+    }
+    let done = s.next == s.dirs.len()
+    if done {
+        while s.out.len() % 8 != 0 { s.out.push_byte(0) }
+        s.out.push_u32_le(s.nodes)
+        s.out.push_u32_le(s.dirs.len().to_u32())
+        s.out.push_u64_le(s.names)
+    }
+    let whole = s.out.len() / 8 * 8
+    s.hash = hash_of(s.hash, s.out.view_range(0, whole))
+    file.push_bytes(s.out.view_range(0, whole))
+    s.out.consume(whole)
+    if done { file.push_u64_le(s.hash) }
+    done
+}
+
+pub struct Loaded { pub tree: bdu.Tree, pub stamp: Stamp }
+
+/// Reads a saved tree back. Anything out of place, down to a flipped bit, answers `.None`.
+pub fn load(d: [u8]) -> Option<Loaded> {
+    if d.len() < TAIL + 64 || d.len() % 8 != 0 { return .None }
+    let body = d.len() - 8
+    if hash_of(MAGIC, d[..body]) != std.bytes.load_u64_le(d, body) { return .None }
+    let r = std.bytes.Reader.new(d[..(d.len() - TAIL)])
+    let tail = std.bytes.Reader.new(d[(d.len() - TAIL)..])
+    let nodes = tail.u32_le()?.to_u64()
+    let folders = tail.u32_le()?.to_u64()
+    let names = tail.u64_le()?
+    // Every entry takes more bytes than this, so a wild count can't ask for wild memory.
+    if nodes > d.len() / 20 || folders > nodes || names > d.len() { return .None }
+    if r.u64_le()? != MAGIC || r.u32_le()? != VERSION { return .None }
+    let cross = r.u32_le()? == 1
+    let stamp = Stamp { cross, event: r.u64_le()?, journal_hi: r.u64_le()?, journal_lo: r.u64_le()?, taken: r.u64_le()?.to_i64() }
+    let devs = r.u32_le()?
+    if devs == 0 || devs.to_u64() > d.len() / 8 { return .None }
+    let first = r.u64_le()?
+    let more: Vec<u64> = []
+    for _ in 1..devs { more.push(r.u64_le()?) }
+    let len = r.u32_le()?.to_u64()
+    let root = r.take(len)?
+    let t = bdu.Tree.new(std.text.from_utf8_lossy(root), "", first, 0, 0, 0)
+    t.set_root_raw(root)
+    for v in more { t.devs.push(v) }
+    t.nodes.reserve(nodes)
+    t.children.reserve(nodes)
+    t.dirs.reserve(folders)
+    t.names.bytes.reserve(names)
+    t.nodes[0].flags = bdu.ItemFlags { bits: r.u16_le()? }
+    t.nodes[0].dsize = r.u64_le()?
+    t.nodes[0].asize = r.u64_le()?
+    let counts: Vec<u32> = Vec.with_capacity(folders)
+    let (count, m) = read_dir(mut r, bdu.ROOT_ID, devs)?
+    t.dirs[0] = m
+    counts.push(count)
+    let k: u64 = 0
+    while k < counts.len() {
+        let dir = t.dirs[k].node
+        t.dirs[k].child_start = t.children.len().to_u32()
+        t.dirs[k].child_len = counts[k]
+        for _ in 0..counts[k] {
+            let flags = bdu.ItemFlags { bits: r.u16_le()? }
+            let name_len = r.u16_le()?
+            let dsize = r.u64_le()?
+            let asize = r.u64_le()?
+            let id = bdu.NodeId { raw: t.nodes.len().to_u32() }
+            if at(id) >= nodes { return .None }
+            let aux: u32 = 0
+            let link: Option<Link> = .None
+            if flags.kind() is .Dir {
+                let (count, m) = read_dir(mut r, id, devs)?
+                aux = t.dirs.len().to_u32()
+                t.dirs.push(m)
+                counts.push(count)
+            } else if flags.has(bdu.FLAG_HARDLINK) && flags.exclude() is .None {
+                let l = Link { dev: r.u32_le()?, nlink: r.u32_le()?, ino: r.u64_le()?, dsize: r.u64_le()?, asize: r.u64_le()? }
+                if l.dev >= devs { return .None }
+                link = .Some(l)
+            } else { aux = r.u32_le()? }
+            let (name_off, _) = t.names.push_bytes(r.take(name_len.to_u64())?)
+            t.nodes.push(bdu.Node { dsize, asize, parent: dir, aux, name_off, name_len, flags })
+            t.children.push(id)
+            count_new(mut t, flags)
+            if flags.has(bdu.FLAG_READ_ERR) { t.error_count += 1 }
+            if link is .Some(l) { restore_link(mut t, id, l) }
+        }
+        k += 1
+    }
+    if t.nodes.len() != nodes || counts.len() != folders { return .None }
+    .Some(Loaded { tree: t, stamp })
+}
+
+@derive(Copy)
+priv struct Link { priv dev: u32, priv nlink: u32, priv ino: u64, priv dsize: u64, priv asize: u64 }
+
+priv fn read_dir(mut r: std.bytes.Reader, node: bdu.NodeId, devs: u32) -> Option<(u32, bdu.DirMeta)> {
+    let count = r.u32_le()?
+    let dev_idx = r.u32_le()?
+    if dev_idx >= devs { return .None }
+    let mtime = r.u64_le()?.to_i64()
+    let ino = r.u64_le()?
+    let own_dsize = r.u64_le()?
+    let own_asize = r.u64_le()?
+    let items = r.u64_le()?
+    .Some((count, bdu.DirMeta { node, child_start: 0, child_len: 0, hl_stamp: 0, items, mtime, own_dsize, own_asize, dev_idx, scan_state: bdu.SCAN_DONE, ino }))
+}
+
+/// Joins `id` to its inode, keeping the name that was carrying the bytes in charge of them.
+priv fn restore_link(mut t: bdu.Tree, id: bdu.NodeId, l: Link) {
+    let rec = t.hl.get_or_insert(l.dev, l.ino, l.nlink, l.dsize, l.asize)
+    t.nodes[at(id)].aux = rec.raw
+    let r = rec.raw.to_u64()
+    let carries = t.nodes[at(id)].dsize != 0 || t.nodes[at(id)].asize != 0
+    let was = t.hl.recs[r].first_node
+    if bdu.credit_hardlink_batched(mut t, rec, id, bdu.ROOT_ID) || !carries { return }
+    t.hl.recs[r].first_node = id
+    let last = t.hl.links.len() - 1
+    t.hl.links[last].node = was
+}
