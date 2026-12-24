@@ -102,7 +102,7 @@ pub fn stop(mut s: State) {
 }
 
 /// Everything the first scanner has sent. Answers whether the tree changed.
-pub fn take_found(mut s: State) -> bool needs { plat.mac.Native } {
+pub fn take_found(mut s: State) -> bool needs { plat.mac.Native, std.sys.Fs } {
     let moved = false
     let all = move s.scanned
     s.scanned = []
@@ -123,7 +123,7 @@ pub fn take_found(mut s: State) -> bool needs { plat.mac.Native } {
     moved
 }
 
-fn finish(mut s: State) needs { plat.mac.Native } {
+fn finish(mut s: State) needs { plat.mac.Native, std.sys.Fs } {
     if s.fresh.take() is .Some(f) { swap(mut s, move f) }
     s.phase = .Ready
     s.stamp = s.begun
@@ -291,24 +291,35 @@ fn side_done(mut s: State) -> bool needs { plat.mac.Native } {
 // The saved index
 
 /// Starts writing the index, a slice at a time.
-pub fn save(mut s: State) {
+pub fn save(mut s: State) needs { std.sys.Fs } {
     if !s.keep_index || !(s.phase is .Ready) { return }
-    s.saving = std.bytes.Bytes.new()
     let stamp = s.stamp
     stamp.taken = s.now
     s.saver = .Some(plat.Saver.new(s.g.tree, stamp))
     s.saved_rev = s.tree_rev
+    try { put_part(s, [], .Truncate)? } catch { _ => { s.saver = .None } }
 }
 
-/// Writes the next slice. A tree that changed meanwhile starts the file over.
+fn part_path(s: State) -> str { "${index_path(s, s.root)}.part" }
+
+fn put_part(s: State, bytes: [u8], how: std.sys.OpenHow) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(part_path(s), how)?
+    let wrote = try std.sys.Fs.write_all(fd, bytes)
+    std.sys.Fs.close(move fd)?
+    wrote?
+}
+
+/// Writes the next slice beside the old file, and takes its place when that was the last one. A
+/// tree that changed meanwhile starts over.
 pub fn save_more(mut s: State) needs { std.sys.Fs } {
     let .Some(sv) = s.saver.take() else { return }
     if s.saved_rev != s.tree_rev { save(mut s); return }
-    if !sv.more(s.g.tree, SAVE_STEP, mut s.saving) { s.saver = .Some(sv); return }
+    let slice = std.bytes.Bytes.new()
+    let done = sv.more(s.g.tree, SAVE_STEP, mut slice)
     try {
-        std.sys.Fs.write_atomic(index_path(s, s.root), s.saving.view_of())?
-    } catch { _ => () }
-    s.saving = std.bytes.Bytes.new()
+        put_part(s, slice.view_of(), .Append)?
+        if done { std.sys.Fs.rename(part_path(s), index_path(s, s.root))? } else { s.saver = .Some(sv) }
+    } catch { _ => { let _ = try std.sys.Fs.remove(part_path(s)) } }
 }
 
 /// Writes whatever is not saved yet, in one go, on the way out of a place.
@@ -323,7 +334,7 @@ pub fn forget(mut s: State) needs { std.sys.Fs } {
     try {
         for e in std.sys.Fs.list(s.support)? {
             let name = e.name
-            if name.starts_with("index-") && name.ends_with(".plat") { std.sys.Fs.remove("${s.support}/$name")? }
+            if name.starts_with("index-") { std.sys.Fs.remove("${s.support}/$name")? }
         }
     } catch { _ => () }
 }

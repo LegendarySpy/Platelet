@@ -100,4 +100,3 @@ pub fn font(pt: f32) -> ui.Font { ui.Font.sized(pt, ui.FACE_REGULAR) }
 pub fn medium(pt: f32) -> ui.Font { ui.Font.sized(pt, ui.FACE_MEDIUM) }
 pub fn strong(pt: f32) -> ui.Font { ui.Font.sized(pt, ui.FACE_SEMIBOLD) }
 
-pub fn kind_name(k: plat.Kind) -> str { k.label() }

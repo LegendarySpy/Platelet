@@ -28,7 +28,6 @@ pub struct Rule {
 const KEEP: str = "macOS expects this folder to be here."
 const SETTINGS_BACKUP: str = "x-apple.systempreferences:com.apple.Time-Machine-Settings.extension"
 const SETTINGS_ICLOUD: str = "x-apple.systempreferences:com.apple.systempreferences.AppleIDSettings:icloud"
-const SETTINGS_STORAGE: str = "x-apple.systempreferences:com.apple.settings.Storage"
 
 pub const RULES: [Rule; 117] = [
     Rule { at: "/", guard: .System, title: "Volume", text: "The top of this disk.", only: true },

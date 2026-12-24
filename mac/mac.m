@@ -772,14 +772,6 @@ uint64_t plat_journal(const uint8_t *path, size_t n, uint64_t *hi, uint64_t *lo)
 
 #pragma mark - Odds and ends
 
-// Whether every folder can be read. Trying the file is the only way to know, and it never prompts.
-bool plat_full_access(void) {
-    NSString *p = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/com.apple.TCC/TCC.db"];
-    int fd = open(p.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
-    if (fd >= 0) close(fd);
-    return fd >= 0;
-}
-
 size_t plat_setting(const uint8_t *key, size_t n) {
     NSString *v = [NSUserDefaults.standardUserDefaults stringForKey:str(key, n)];
     return answer([v ?: @"" dataUsingEncoding:NSUTF8StringEncoding]);

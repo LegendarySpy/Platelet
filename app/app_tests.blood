@@ -9,7 +9,7 @@ fn sh(line: str) needs { std.sys.Process } fails { std.sys.IoError } {
 }
 
 /// Runs whatever the state has asked its scanners for, and gives it the answers, until it is done.
-fn settle(mut s: plat.app.State) needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys, plat.mac.Native } {
+fn settle(mut s: plat.app.State) needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys, plat.mac.Native, std.sys.Fs } {
     while !s.to_scan.is_empty() || !s.to_look.is_empty() {
         let scan = move s.to_scan
         let look = move s.to_look
@@ -171,6 +171,7 @@ test "a saved place opens again, and a damaged save means a new scan" {
         plat.app.leave(mut s)
         let bytes = s.g.tree.nodes[0].dsize
         let file = plat.app.index_path(s, s.root)
+        assert !std.sys.Fs.exists("$file.part")?
         assert std.sys.Fs.exists(file)?
 
         let again = plat.app.fresh_state(false, "/nobody", index, -1)

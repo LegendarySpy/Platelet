@@ -10,7 +10,6 @@ pub fn fresh_state(live: bool, home: str, support: str, wake_fd: i32) -> State n
         system, look: Look.of(system.dark, system.contrast), volumes: plat.mac.volumes()
         g: blank(), root: std.bytes.Bytes.new(), stamp: plat.Stamp {}, begun: plat.Stamp {}
         changed: Map.new<Vec<u8>, bool>(), open: Map.new<u32, bool>(), map: Treemap.empty(), query: plat.Query {}
-        saving: std.bytes.Bytes.new()
     }
 }
 
