@@ -90,6 +90,7 @@ test "volumes, mounts and the journal can be read" {
     assert r.total > r.free && r.device.starts_with("disk")
     let foreign = plat.mac.foreign_mounts()
     assert foreign.contains("/System/Volumes/Data") && !foreign.contains("/System/Volumes/VM")
+    assert foreign.contains("/Volumes/com.apple.TimeMachine.localsnapshots")
     let j = plat.mac.journal("/")
     assert j.0 > 0 && (j.1 != 0 || j.2 != 0)
     }

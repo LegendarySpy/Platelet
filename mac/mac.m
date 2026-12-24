@@ -634,16 +634,19 @@ size_t plat_volumes(void) {
 }
 
 // Every mount that a scan of the startup disk should not enter: other disks, and the second name
-// of the data volume.
+// of the data volume, and Time Machine's local snapshots, which mount as soon as a scan walks in.
 size_t plat_foreign_mounts(void) {
     struct statfs *all;
     int n = getmntinfo(&all, MNT_NOWAIT);
     NSString *home = [device_of("/") componentsSeparatedByString:@"s"][1];
     NSMutableData *out = [NSMutableData new];
     put(out, @"/System/Volumes/Data");
+    put(out, @"/Volumes/com.apple.TimeMachine.localsnapshots");
     for (int i = 0; i < n; i++) {
-        NSArray *parts = [@(all[i].f_mntfromname).lastPathComponent componentsSeparatedByString:@"s"];
-        bool same = parts.count > 1 && [parts[0] isEqual:@"di"] && [parts[1] isEqual:home];
+        // A snapshot's source is "name@/dev/disk3s5": the same disk, but not a volume of its own.
+        NSString *from = @(all[i].f_mntfromname);
+        NSArray *parts = [from.lastPathComponent componentsSeparatedByString:@"s"];
+        bool same = [from hasPrefix:@"/dev/"] && parts.count > 1 && [parts[0] isEqual:@"di"] && [parts[1] isEqual:home];
         if (!same && strcmp(all[i].f_mntonname, "/") != 0) put(out, @(all[i].f_mntonname));
     }
     return answer(out);
