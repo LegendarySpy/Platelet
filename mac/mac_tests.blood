@@ -1,0 +1,96 @@
+/// The Trash is only ever tried on files these tests make themselves, and each is put back and
+/// removed afterwards.
+namespace plat.mac_tests
+
+fn canonical_of(path: str) -> std.bytes.Bytes needs { plat.mac.Native } { plat.mac.canonical(path) ?? std.bytes.Bytes.new() }
+
+fn within(dir: std.bytes.Bytes, name: str) -> std.bytes.Bytes {
+    let b = dir.clone()
+    b.push_str("/")
+    b.push_str(name)
+    b
+}
+
+fn text(b: std.bytes.Bytes) -> str { std.text.from_utf8_lossy(b.view_of()) }
+
+test "an item goes to the Trash and comes back" {
+    provide { std.sys.Host, plat.mac.Native } {
+        let tmp = std.test.TempDir.with_prefix("plat")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = canonical_of(tmp.path())
+        let file = within(root, "plat fixture.txt")
+        std.sys.Fs.write(text(file), Vec.filled<u8>(5, 7))?
+        let id = plat.mac.identity(file.view_of()).get()?
+        assert id.size == 5 && id.removable && !id.locked
+        let now = match plat.mac.trash(file.view_of(), id) { .Done(p) => p, _ => std.bytes.Bytes.new() }
+        assert now.len() > 0
+        assert plat.mac.identity(file.view_of()) is .None
+        assert plat.mac.put_back(now.view_of(), file.view_of())
+        assert plat.mac.identity(file.view_of()).get()?.inode == id.inode
+    }
+}
+
+test "an item that changed since it was looked at stays put" {
+    provide { std.sys.Host, plat.mac.Native } {
+        let tmp = std.test.TempDir.with_prefix("plat")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = canonical_of(tmp.path())
+        let file = within(root, "a")
+        std.sys.Fs.write(text(file), Vec.filled<u8>(3, 7))?
+        let id = plat.mac.identity(file.view_of()).get()?
+        std.sys.Fs.write(text(file), Vec.filled<u8>(7, 7))?
+        assert plat.mac.trash(file.view_of(), id) is .Changed
+        std.sys.Fs.remove(text(file))?
+        assert plat.mac.trash(file.view_of(), id) is .Changed
+        std.sys.Fs.symlink("/etc/hosts", text(file))?
+        assert plat.mac.trash(file.view_of(), id) is .Changed
+        assert plat.mac.identity(file.view_of()).get()?.kind == plat.mac.IS_LINK
+    }
+}
+
+test "a link swapped in for a folder on the way is not followed" {
+    provide { std.sys.Host, plat.mac.Native } {
+        let tmp = std.test.TempDir.with_prefix("plat")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = canonical_of(tmp.path())
+        std.sys.Fs.make_dir_all(text(within(root, "real")))?
+        std.sys.Fs.write(text(within(root, "real/a")), Vec.filled<u8>(1, 7))?
+        std.sys.Fs.symlink(text(within(root, "real")), text(within(root, "link")))?
+        assert plat.mac.identity(within(root, "real/a").view_of()) is .Some(_)
+        assert plat.mac.identity(within(root, "link/a").view_of()) is .None
+    }
+}
+
+test "a system file is locked" {
+    provide { plat.mac.Native } {
+    let hosts = plat.mac.identity("/System/Library/CoreServices/SystemVersion.plist").get()?
+    assert hosts.locked
+    assert !hosts.removable
+    }
+}
+
+test "putting back never overwrites" {
+    provide { std.sys.Host, plat.mac.Native } {
+        let tmp = std.test.TempDir.with_prefix("plat")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = canonical_of(tmp.path())
+        std.sys.Fs.write(text(within(root, "a")), Vec.filled<u8>(1, 7))?
+        std.sys.Fs.write(text(within(root, "b")), Vec.filled<u8>(1, 7))?
+        assert !plat.mac.put_back(within(root, "a").view_of(), within(root, "b").view_of())
+    }
+}
+
+test "volumes, mounts and the journal can be read" {
+    provide { plat.mac.Native } {
+    let all = plat.mac.volumes()
+    assert all.len() > 0
+    let root: Option<plat.mac.Volume> = .None
+    for v in all { if v.path == "/" { root = .Some(v.clone()) } }
+    let r = root.get()?
+    assert r.total > r.free && r.device.starts_with("disk")
+    let foreign = plat.mac.foreign_mounts()
+    assert foreign.contains("/System/Volumes/Data") && !foreign.contains("/System/Volumes/VM")
+    let j = plat.mac.journal("/")
+    assert j.0 > 0 && (j.1 != 0 || j.2 != 0)
+    }
+}

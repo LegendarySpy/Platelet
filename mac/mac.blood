@@ -1,0 +1,293 @@
+/// What Plat asks of macOS. Paths cross as bytes, because a file name need not be text.
+namespace plat.mac
+
+pub extern service Native {
+    fn open_pipe(mut writer: u64) -> i64 = "plat_open_pipe"
+    fn drain() = "plat_drain"
+    fn next(mut nums: [i64]) -> i64 = "plat_next"
+    fn text(mut out: [u8]) = "plat_text"
+    fn menu_state(enabled: u64, checked: u64) = "plat_menu_state"
+    fn menu(spec: [u8], path: [u8], x: f64, y: f64) -> i64 = "plat_menu"
+    fn look() -> i64 = "plat_look"
+    fn adopt(menu: [u8]) -> bool = "plat_adopt"
+    fn title(text: [u8]) = "plat_title"
+    fn drag(path: [u8], may_trash: bool, x: f64, y: f64, w: f64, h: f64) -> bool = "plat_drag"
+    fn open(path: [u8]) = "plat_open"
+    fn open_link(link: [u8]) = "plat_open_link"
+    fn reveal(path: [u8]) = "plat_reveal"
+    fn info(path: [u8]) -> bool = "plat_info"
+    fn copy(path: [u8], as_text: bool) = "plat_copy"
+    fn quick_look(path: [u8], toggle: bool, x: f64, y: f64, w: f64, h: f64) = "plat_quick_look"
+    fn pick_folder() = "plat_pick_folder"
+    fn ask(title: [u8], text: [u8], verb: [u8], token: i64) = "plat_ask"
+    fn identity(path: [u8], mut nums: [i64]) -> i64 = "plat_identity"
+    fn trash(path: [u8], want: [i64]) -> i64 = "plat_trash"
+    fn put_back(from: [u8], to: [u8]) -> bool = "plat_put_back"
+    fn canonical(path: [u8]) -> u64 = "plat_canonical"
+    fn volumes() -> u64 = "plat_volumes"
+    fn foreign_mounts() -> u64 = "plat_foreign_mounts"
+    fn snapshots(device: [u8]) = "plat_snapshots"
+    fn container(device: [u8]) = "plat_container"
+    fn watch(path: [u8], since: u64, token: i64) -> bool = "plat_watch"
+    fn unwatch() = "plat_unwatch"
+    fn journal(path: [u8], mut hi: u64, mut lo: u64) -> u64 = "plat_journal"
+    fn full_access() -> bool = "plat_full_access"
+    fn setting(key: [u8]) -> u64 = "plat_setting"
+    fn set_setting(key: [u8], value: [u8]) = "plat_set_setting"
+    fn zone_offset() -> i64 = "plat_zone_offset"
+    fn exit() = "plat_exit"
+}
+
+/// Something that happened outside the window's own input.
+pub enum Event {
+    /// A command from the menu bar.
+    Command { tag: u64 }
+    /// A right click, in window points.
+    Context { x: f32, y: f32 }
+    Pinch { by: f32, began: bool, x: f32, y: f32 }
+    /// A two-finger double tap.
+    SmartZoom { x: f32, y: f32 }
+    /// A drag finished; `trash` when it ended on a Trash, here or in the Dock.
+    DragEnded { trash: bool }
+    /// Folders that changed. `lost` means some changes were missed.
+    Changed { token: u64, event: u64, lost: bool, caught_up: bool, paths: Vec<std.bytes.Bytes> }
+    Look(Look)
+    Picked(std.bytes.Bytes)
+    Answer { token: u64, yes: bool }
+    Snapshots { device: str, known: bool, all: Vec<Snapshot> }
+    Container { device: str, capacity: u64, free: u64, volumes: Vec<Used> }
+    Mounts
+}
+
+/// How the system wants the app to look.
+@derive(Copy, Eq, Show)
+pub struct Look { pub dark: bool, pub still: bool, pub contrast: bool }
+
+/// A mounted volume, sizes in bytes. `reclaimable` counts what macOS says it can clear by itself.
+pub struct Volume {
+    pub name: str
+    pub path: str
+    pub device: str
+    pub total: u64
+    pub free: u64
+    pub reclaimable: u64
+    pub internal: bool
+}
+
+/// An APFS snapshot. A `None` is something macOS did not say.
+pub struct Snapshot { pub name: str, pub uuid: str, pub xid: str, pub purgeable: Option<bool>, pub pins: Option<bool> }
+
+/// A volume in a container and the space it takes.
+pub struct Used { pub name: str, pub device: str, pub role: str, pub bytes: u64 }
+
+/// What stood at a path at one moment: enough to tell whether it is still the same thing.
+@derive(Copy, Eq, Show)
+pub struct Identity {
+    pub device: i64
+    pub inode: i64
+    pub kind: i64
+    pub size: i64
+    pub modified: i64
+    pub changed: i64
+    /// macOS forbids changing it.
+    pub locked: bool
+    /// This account may remove things from its folder.
+    pub removable: bool
+    /// Its contents are in the cloud and not on this disk.
+    pub remote: bool
+}
+
+pub const IS_FOLDER: i64 = 0x4000
+pub const IS_LINK: i64 = 0xA000
+
+pub enum Trashed {
+    /// Where it is now.
+    Done(std.bytes.Bytes)
+    /// Something else stands there now.
+    Changed
+    Refused(str)
+}
+
+fn taken(len: u64) -> std.bytes.Bytes needs { Native } {
+    let out = Vec.filled<u8>(len, 0u8)
+    Native.text(mut out)
+    std.bytes.Bytes.from_vec(move out)
+}
+
+/// The NUL-ended fields of an answer.
+fn fields(b: std.bytes.Bytes) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = []
+    let from: u64 = 0
+    for i in 0..b.len() {
+        if b.view_of()[i] == 0 { out.push(std.bytes.Bytes.from_vec(b.view_range(from, i).to_vec())); from = i + 1 }
+    }
+    out
+}
+
+fn words(b: std.bytes.Bytes) -> Vec<str> { [std.text.from_utf8_lossy(f.view_of()) for f in fields(b)] }
+
+fn number(s: str) -> u64 { try { std.text.parse_u64(s)? } catch { _ => 0 } }
+
+fn maybe(s: str) -> Option<bool> { if s == "" { .None } else { .Some(s == "1") } }
+
+/// Opens the pipe that wakes the window: the end to read and the end to write.
+pub fn open_pipe() -> (i32, i32) needs { Native } {
+    let writer: u64 = 0
+    let reader = Native.open_pipe(mut writer)
+    (reader.to_i32(), writer.to_i32())
+}
+
+pub fn drain() needs { Native } { Native.drain() }
+
+pub fn next() -> Option<Event> needs { Native } {
+    let n: [i64; 5] = [0, 0, 0, 0, 0]
+    let kind = Native.next(mut n[..])
+    let text = if n[0] > 0 { taken(n[0].to_u64()) } else { std.bytes.Bytes.new() }
+    let x = n[3].to_f32() / 1000.0
+    let y = n[4].to_f32() / 1000.0
+    match kind {
+        1 => .Some(.Command { tag: n[1].to_u64() })
+        2 => .Some(.Context { x, y })
+        3 => .Some(if n[2] == 2 { .SmartZoom { x, y } } else { .Pinch { by: n[1].to_f32() / 10000.0, began: n[2] == 1, x, y } })
+        4 => .Some(.DragEnded { trash: n[1] == 1 })
+        5 => .Some(.Changed { token: (n[2] >> 2).to_u64(), event: n[1].to_u64(), lost: n[2] & 1 != 0, caught_up: n[2] & 2 != 0, paths: fields(text) })
+        6 => .Some(.Look(look_of(n[1])))
+        7 => .Some(.Picked(move text))
+        8 => .Some(.Answer { token: n[1].to_u64(), yes: n[2] == 1 })
+        9 => {
+            let f = words(text)
+            let all: Vec<Snapshot> = []
+            let i: u64 = 1
+            while i + 4 < f.len() {
+                all.push(Snapshot { name: f[i].clone(), uuid: f[i + 1].clone(), xid: f[i + 2].clone(), purgeable: maybe(f[i + 3]), pins: maybe(f[i + 4]) })
+                i += 5
+            }
+            .Some(.Snapshots { device: if f.is_empty() { "" } else { f[0].clone() }, known: n[1] == 1, all })
+        }
+        10 => {
+            let f = words(text)
+            if f.len() < 3 { return .Some(.Container { device: "", capacity: 0, free: 0, volumes: [] }) }
+            let volumes: Vec<Used> = []
+            let i: u64 = 3
+            while i + 3 < f.len() {
+                volumes.push(Used { name: f[i].clone(), device: f[i + 1].clone(), role: f[i + 2].clone(), bytes: number(f[i + 3]) })
+                i += 4
+            }
+            .Some(.Container { device: f[0].clone(), capacity: number(f[1]), free: number(f[2]), volumes })
+        }
+        11 => .Some(.Mounts)
+        _ => .None
+    }
+}
+
+fn look_of(bits: i64) -> Look { Look { dark: bits & 1 != 0, still: bits & 2 != 0, contrast: bits & 4 != 0 } }
+
+pub fn look() -> Look needs { Native } { look_of(Native.look()) }
+
+/// Takes over the open window and adds `menu` to the menu bar.
+pub fn adopt(menu: str) -> bool needs { Native } { Native.adopt(menu) }
+
+/// Which menu bar commands can be used and which are ticked, a bit for each tag.
+pub fn menu_state(enabled: u64, checked: u64) needs { Native } { Native.menu_state(enabled, checked) }
+
+/// Shows a menu and waits. An "Open With" submenu in it lists the apps for `path`.
+pub fn menu(spec: str, path: [u8], x: f32, y: f32) -> u64 needs { Native } {
+    Native.menu(spec, path, x.to_f64(), y.to_f64()).to_u64()
+}
+
+pub fn title(text: str) needs { Native } { Native.title(text) }
+
+/// Starts dragging a file. The rectangle becomes a place to drop it in the Trash.
+pub fn drag(path: [u8], may_trash: bool, bar: (f32, f32, f32, f32)) -> bool needs { Native } {
+    Native.drag(path, may_trash, bar.0.to_f64(), bar.1.to_f64(), bar.2.to_f64(), bar.3.to_f64())
+}
+
+pub fn open(path: [u8]) needs { Native } { Native.open(path) }
+pub fn open_link(link: str) needs { Native } { Native.open_link(link) }
+pub fn reveal(path: [u8]) needs { Native } { Native.reveal(path) }
+pub fn info(path: [u8]) -> bool needs { Native } { Native.info(path) }
+pub fn copy_file(path: [u8]) needs { Native } { Native.copy(path, false) }
+pub fn copy_path(path: [u8]) needs { Native } { Native.copy(path, true) }
+
+/// Opens or closes the preview, or with `toggle` off only keeps an open one on the selection.
+pub fn quick_look(path: [u8], toggle: bool, from: (f32, f32, f32, f32)) needs { Native } {
+    Native.quick_look(path, toggle, from.0.to_f64(), from.1.to_f64(), from.2.to_f64(), from.3.to_f64())
+}
+
+pub fn pick_folder() needs { Native } { Native.pick_folder() }
+
+/// Asks a question as a sheet. The answer arrives as `Event.Answer`; with no `verb` it only tells.
+pub fn ask(title: str, text: str, verb: str, token: u64) needs { Native } { Native.ask(title, text, verb, token.to_i64()) }
+
+pub fn identity(path: [u8]) -> Option<Identity> needs { Native } {
+    let n: [i64; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+    if Native.identity(path, mut n[..]) != 0 { return .None }
+    .Some(Identity {
+        device: n[0], inode: n[1], kind: n[2], size: n[3], modified: n[4], changed: n[5]
+        locked: n[6] != 0, removable: n[7] != 0, remote: n[8] != 0
+    })
+}
+
+/// Moves `path` to the Trash if it is still exactly `want`.
+pub fn trash(path: [u8], want: Identity) -> Trashed needs { Native } {
+    let n: [i64; 6] = [want.device, want.inode, want.kind, want.size, want.modified, want.changed]
+    let r = Native.trash(path, n[..])
+    if r < 0 { return .Changed }
+    let text = taken(4096)
+    let len: u64 = 0
+    while len < text.len() && text.view_of()[len] != 0 { len += 1 }
+    text.truncate(len)
+    if r == 0 { .Done(move text) } else { .Refused(std.text.from_utf8_lossy(text.view_of())) }
+}
+
+/// Puts a trashed item back where it was, unless something else is there now.
+pub fn put_back(from: [u8], to: [u8]) -> bool needs { Native } { Native.put_back(from, to) }
+
+/// The path with every link followed, or `None` when nothing is there.
+pub fn canonical(path: [u8]) -> Option<std.bytes.Bytes> needs { Native } {
+    let n = Native.canonical(path)
+    if n == 0 { .None } else { .Some(taken(n)) }
+}
+
+pub fn volumes() -> Vec<Volume> needs { Native } {
+    let f = words(taken(Native.volumes()))
+    let out: Vec<Volume> = []
+    let i: u64 = 0
+    while i + 6 < f.len() {
+        out.push(Volume {
+            name: f[i].clone(), path: f[i + 1].clone(), device: f[i + 2].clone(), total: number(f[i + 3])
+            free: number(f[i + 4]), reclaimable: number(f[i + 5]), internal: f[i + 6] == "1"
+        })
+        i += 7
+    }
+    out
+}
+
+/// Mounts that a scan of the startup disk must stay out of.
+pub fn foreign_mounts() -> Vec<str> needs { Native } { words(taken(Native.foreign_mounts())) }
+
+/// Asks for a volume's snapshots, answered by `Event.Snapshots`.
+pub fn ask_snapshots(device: str) needs { Native } { Native.snapshots(device) }
+
+/// Asks for the volumes sharing a device's space, answered by `Event.Container`.
+pub fn ask_container(device: str) needs { Native } { Native.container(device) }
+
+/// Reports changes under `path` since an event, and from then on.
+pub fn watch(path: [u8], since: u64, token: u64) -> bool needs { Native } { Native.watch(path, since, token.to_i64()) }
+pub fn unwatch() needs { Native } { Native.unwatch() }
+
+/// The change journal's newest event and its identity.
+pub fn journal(path: [u8]) -> (u64, u64, u64) needs { Native } {
+    let hi: u64 = 0
+    let lo: u64 = 0
+    let event = Native.journal(path, mut hi, mut lo)
+    (event, hi, lo)
+}
+
+pub fn full_access() -> bool needs { Native } { Native.full_access() }
+pub fn setting(key: str) -> str needs { Native } { std.text.from_utf8_lossy(taken(Native.setting(key)).view_of()) }
+pub fn set_setting(key: str, value: str) needs { Native } { Native.set_setting(key, value) }
+pub fn zone_offset() -> i64 needs { Native } { Native.zone_offset() }
+
+/// Ends the app now, even while a read is stuck on a dead volume.
+pub fn exit() needs { Native } { Native.exit() }

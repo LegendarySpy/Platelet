@@ -1,5 +1,5 @@
 Workspace {
-    members: ["core", "bench"]
+    members: ["core", "mac", "bench"]
     toolchain: "0.0.22"
     grants: [
         Grant { via: ["bdu", "terminal"], caps: [.Env, .Tty], allow_ffi: true }
