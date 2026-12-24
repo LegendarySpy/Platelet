@@ -354,6 +354,13 @@ bool plat_adopt(const uint8_t *menu, size_t n) {
     [NSAppleEventManager.sharedAppleEventManager setEventHandler:g_target andSelector:@selector(quit:reply:)
                                                    forEventClass:kCoreEventClass andEventID:kAEQuitApplication];
 
+    // In full screen the system's own empty toolbar would come to lie over the one Plat draws.
+    NSNotificationCenter *own = NSNotificationCenter.defaultCenter;
+    [own addObserverForName:NSWindowWillEnterFullScreenNotification object:g_window queue:nil
+                 usingBlock:^(NSNotification *note) { (void)note; g_window.toolbar.visible = NO; }];
+    [own addObserverForName:NSWindowDidExitFullScreenNotification object:g_window queue:nil
+                 usingBlock:^(NSNotification *note) { (void)note; g_window.toolbar.visible = YES; }];
+
     static PlatWatcher *watcher;
     watcher = [PlatWatcher new];
     [NSApp addObserver:watcher forKeyPath:@"effectiveAppearance" options:0 context:nil];
