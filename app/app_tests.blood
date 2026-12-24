@@ -218,3 +218,48 @@ test "labels are cut to their room" {
     assert plat.app.width(cut, 11.0, true) <= 60.0
     assert plat.app.shorten("Movies", 11.0, true, 8.0) == ""
 }
+
+test "a long name breaks where it reads best" {
+    let (a, b) = plat.app.break_line("IMG 149.heic", 11.0, 48.0)
+    assert a == "IMG 149" && b == ".heic"
+    let (c, d) = plat.app.break_line("Archive 2024.zip", 11.0, 60.0)
+    assert c == "Archive" && d == "2024.zip"
+    let (e, f) = plat.app.break_line("Abcdefghijklmnop", 11.0, 40.0)
+    assert e.len() > 3 && "$e$f" == "Abcdefghijklmnop"
+}
+
+test "a zoom keeps the point under the fingers, and ends on going elsewhere" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.mac.Native } {
+        let tmp = std.test.TempDir.with_prefix("plat")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        sh("mkdir '$root/x' && cd '$root/x' && $MAKE")?
+        let top = "$root/x"
+        let s = open(top, "$root/none")
+        let x: f32 = 210.0
+        let y: f32 = 330.0
+        let at = s.map.lay.hit(x, y).get()?
+        let first = s.map.lay.cells[at]
+        let u = (x - first.x) / first.w
+        for _ in 0..40u64 { send(mut s, .Magnify { by: 0.04, x, y }) }
+        assert s.map.view.zoom > 4.7 && s.map.view.zoom < 4.9
+        let now = s.map.lay.cells[s.map.lay.hit(x, y).get()?]
+        assert now.node == first.node && now.w > 4.0 * first.w
+        let moved = (x - now.x) / now.w - u
+        assert moved < 0.02 && moved > -0.02
+        // Scrolling moves the map, and stops at its edge.
+        let before = s.map.view.x
+        send(mut s, .Pan { dx: 30.0, dy: 0.0, x, y })
+        assert s.map.view.x == before + 30.0
+        send(mut s, .Pan { dx: -99_999.0, dy: 0.0, x, y })
+        assert s.map.view.x == 0.0
+        // Escape brings the whole map back.
+        send(mut s, .Escape)
+        for _ in 0..80u64 { send(mut s, .Zoom) }
+        assert s.map.view.zoom == 1.0 && s.map.aim is .None
+        send(mut s, .Magnify { by: 1.0, x, y })
+        pick(mut s, "$top/a")
+        send(mut s, .Do(.ZoomIn))
+        assert here(s) == "$top/a" && s.map.view.zoom == 1.0
+    }
+}

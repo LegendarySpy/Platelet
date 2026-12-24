@@ -7,6 +7,9 @@ pub struct Label { pub at: ui.Rect, pub text: str, pub font: ui.Font, pub color:
 /// What the map draws and what it was made from.
 pub struct Treemap {
     pub lay: plat.Layout
+    pub view: plat.View = plat.View {}
+    /// The zoom a key asked for, reached over a few frames around a point of the map.
+    pub aim: Option<(f64, f32, f32)> = .None
     pub tris: Vec<ui.engine.TriInst> = []
     pub labels: Vec<Label> = []
     pub rev: u64 = 0
@@ -36,7 +39,7 @@ pub fn snap(v: f32, scale: f32) -> f32 { (v * scale).round() / scale }
 pub fn cell_rect(c: plat.Cell, scale: f32) -> ui.Rect {
     let x = snap(c.x, scale)
     let y = snap(c.y, scale)
-    let gap = if c.w > 6.0 && c.h > 6.0 { 1.0 } else { 1.0 / scale }
+    let gap = if c.w > 6.0 && c.h > 6.0 { snap(plat.gap(c.level, c.w, c.h), scale) } else { 1.0 / scale }
     ui.Rect { x, y, w: snap(c.x + c.w, scale) - x - gap, h: snap(c.y + c.h, scale) - y - gap }
 }
 
@@ -61,13 +64,58 @@ priv fn cell_color(s: State, c: plat.Cell, tops: Vec<u32>) -> ui.Color {
 
 /// Lays the current place out and prepares everything the map draws.
 pub fn arrange(mut s: State) {
+    lay(mut s)
+    show(mut s)
+}
+
+priv fn lay(mut s: State) {
     let a = s.areas()
     s.place.node = plat.nearest_live(s.g.tree, s.place.node)
     let only = s.isolate && s.matches is .Some(_)
-    s.map.lay = if only { plat.lay_out(s.g.tree, s.place, s.matches, a.map.w, a.map.h) } else { plat.lay_out(s.g.tree, s.place, .None, a.map.w, a.map.h) }
+    s.map.view = s.map.view.kept(a.map.w, a.map.h)
+    s.map.lay = if only { plat.lay_out_view(s.g.tree, s.place, s.matches, a.map.w, a.map.h, s.map.view) } else { plat.lay_out_view(s.g.tree, s.place, .None, a.map.w, a.map.h, s.map.view) }
+}
+
+priv fn show(mut s: State) {
     s.hover = .None
     s.map.slid = []
     paint(mut s)
+}
+
+/// Zooms by a factor and keeps what is at a point of the map there.
+pub fn magnify(mut s: State, by: f64, x: f32, y: f32) {
+    let m = s.areas().map
+    let was = s.map.view
+    let zoom = plat.View { zoom: was.zoom * by, ..was }.kept(m.w, m.h).zoom
+    if zoom == was.zoom { return }
+    // The cells around the point, outermost first, and how far across each the point is.
+    let around: Vec<(u64, f32, f32)> = []
+    for c in s.map.lay.cells { if x >= c.x && y >= c.y && x < c.x + c.w && y < c.y + c.h { around.push((cell_key(c), (x - c.x) / c.w, (y - c.y) / c.h)) } }
+    let k = zoom / was.zoom
+    s.map.view = plat.View { zoom, x: (was.x + x.to_f64()) * k - x.to_f64(), y: (was.y + y.to_f64()) * k - y.to_f64() }
+    lay(mut s)
+    // Strips and gaps keep their size, so the point has moved a little within the innermost.
+    let off_x: f32 = 0.0
+    let off_y: f32 = 0.0
+    for c in s.map.lay.cells {
+        for (key, u, v) in around { if key == cell_key(c) { off_x = c.x + u * c.w - x; off_y = c.y + v * c.h - y } }
+    }
+    let v = s.map.view
+    let to = plat.View { zoom, x: v.x + off_x.to_f64(), y: v.y + off_y.to_f64() }.kept(m.w, m.h)
+    s.map.lay.shift((v.x - to.x).to_f32(), (v.y - to.y).to_f32())
+    s.map.view = to
+    show(mut s)
+}
+
+/// Points at whatever is at a point of the map now that it has moved.
+pub fn point_at(mut s: State, x: f32, y: f32) { s.hover = match s.map.lay.hit(x, y) { .Some(i) => .Some(i.to_u32()), .None => .None } }
+
+/// Moves the map under the window.
+pub fn pan(mut s: State, x: f32, y: f32) {
+    let m = s.areas().map
+    let was = s.map.view
+    s.map.view = plat.View { x: was.x + x.to_f64(), y: was.y + y.to_f64(), ..was }.kept(m.w, m.h)
+    if s.map.view.x != was.x || s.map.view.y != was.y { arrange(mut s) }
 }
 
 /// Lays the map out again after the tree changed, and lets the cells glide to their new places.
@@ -97,6 +145,7 @@ pub fn paint(mut s: State) {
     let labels: Vec<Label> = []
     let scale = if s.win.scale > 0.0 { s.win.scale } else { 2.0 }
     let look = s.look
+    let m = s.areas().map
     let tops: Vec<u32> = []
     if s.color_by is .Folder {
         let (big, _) = plat.biggest(s.g.tree, .None, s.place.node, 1)
@@ -106,20 +155,23 @@ pub fn paint(mut s: State) {
         let c = s.map.lay.cells[i]
         let r = cell_rect(c, scale)
         if r.w <= 0.0 || r.h <= 0.0 { continue }
+        // A name stays with the part of its cell that shows.
+        let seen = part_in(r, m.w, m.h)
         let near: f32 = match s.matches {
             .None => 1.0
             .Some(m) => if m.has(c.node) || s.isolate { 1.0 } else if m.bytes_of(s.g.tree, c.node) > 0 { 0.45 } else { 0.0 }
         }
         match c.shape {
             .Open { titled } => {
-                push_rect(mut tris, r.x, r.y, r.w, r.h, look.strip)
-                if titled { title(mut labels, s, i, r) }
+                let fill = look.folder(c.tone)
+                push_rect(mut tris, r.x, r.y, r.w, r.h, fill)
+                if titled { title(mut labels, s, i, seen, fill) }
             }
             _ => {
                 let color = cell_color(s, c, tops)
                 if near < 1.0 { color = ui.Color.mix_srgb(ui.Color.mix_srgb(look.back, color, 0.22), color, near) }
                 push_rect(mut tris, r.x, r.y, r.w, r.h, color)
-                name(mut labels, s, c, r, color, near)
+                name(mut labels, s, c, seen, color, near)
             }
         }
     }
@@ -137,18 +189,29 @@ priv fn chain_title(s: State, i: u64) -> str {
     out
 }
 
-priv fn title(mut out: Vec<Label>, s: State, i: u64, r: ui.Rect) {
+priv fn title(mut out: Vec<Label>, s: State, i: u64, r: ui.Rect, fill: ui.Color) {
     let c = s.map.lay.cells[i]
-    if r.w < 34.0 { return }
+    let y = snap(c.y, s.win.scale)
+    if r.w < 34.0 || y + plat.title_height(c.level) < 0.0 { return }
+    let pt: f32 = if c.level == 0 { 12.0 } else { 11.0 }
     let size = plat.size_text(c.bytes)
-    let room = r.w - 10.0
+    let room = r.w - 12.0
     let ink = s.look.ink
-    let size_w = width(size, 10.0, false)
+    let size_w = width(size, pt - 1.0, false)
     let named = chain_title(s, i)
-    let fits = width(named, 11.0, true) + size_w + 12.0 <= room
-    let y = r.y + 2.0
-    out.push(Label { at: ui.Rect { x: r.x + 5.0, y, w: room, h: 14.0 }, text: shorten(named, 11.0, true, if fits { room - size_w - 8.0 } else { room }), font: strong(11.0), color: ui.Color.mix_srgb(s.look.strip, ink, 0.82) })
-    if fits { out.push(Label { at: ui.Rect { x: r.x + r.w - 5.0 - size_w - 1.0, y: y + 0.5, w: size_w + 2.0, h: 13.0 }, text: size, font: font(10.0), color: ui.Color.mix_srgb(s.look.strip, ink, 0.60) }) }
+    let fits = width(named, pt, true) + size_w + 12.0 <= room
+    if c.level == 0 { y += 3.0 } else { y += 2.0 }
+    out.push(Label { at: ui.Rect { x: r.x + 6.0, y, w: room, h: pt + 3.0 }, text: shorten(named, pt, true, if fits { room - size_w - 8.0 } else { room }), font: strong(pt), color: ui.Color.mix_srgb(fill, ink, 0.86) })
+    if fits { out.push(Label { at: ui.Rect { x: r.x + r.w - 6.0 - size_w - 1.0, y: y + 0.5, w: size_w + 2.0, h: pt + 2.0 }, text: size, font: font(pt - 1.0), color: ui.Color.mix_srgb(fill, ink, 0.64) }) }
+}
+
+/// The part of a rectangle inside a map of `w` by `h`.
+priv fn part_in(r: ui.Rect, w: f32, h: f32) -> ui.Rect {
+    let x = if r.x < 0.0 { 0.0 } else { r.x }
+    let y = if r.y < 0.0 { 0.0 } else { r.y }
+    let right = if r.x + r.w > w { w } else { r.x + r.w }
+    let low = if r.y + r.h > h { h } else { r.y + r.h }
+    ui.Rect { x, y, w: right - x, h: low - y }
 }
 
 priv fn name(mut out: Vec<Label>, s: State, c: plat.Cell, r: ui.Rect, fill: ui.Color, near: f32) {
@@ -156,15 +219,49 @@ priv fn name(mut out: Vec<Label>, s: State, c: plat.Cell, r: ui.Rect, fill: ui.C
     let ink = s.look.ink
     let text = if c.shape is .Rest { "${plat.count_text(c.count.to_u64())} smaller" } else { s.title_of(c.node) }
     let room = r.w - 10.0
+    let fade = 0.35 + 0.65 * near
+    let color = ui.Color.mix_srgb(fill, ink, if s.look.dark { 0.94 * fade } else { 0.82 * fade })
+    let y = r.y + 3.0
+    // A name too long for its cell goes on in a second line when there is height for it.
+    if r.h >= 46.0 && r.w >= 44.0 && width(text, 11.0, true) > room {
+        let (first, more) = break_line(text, 11.0, room)
+        out.push(Label { at: ui.Rect { x: r.x + 5.0, y, w: room, h: 14.0 }, text: first, font: medium(11.0), color })
+        text = more
+        y += 13.0
+    }
     let cut = shorten(text, 11.0, true, room)
     // Two letters and an ellipsis say nothing.
-    if cut == "" || cut.ends_with("\u{2026}") && cut.len() < 8 { return }
-    let fade = 0.35 + 0.65 * near
-    out.push(Label { at: ui.Rect { x: r.x + 5.0, y: r.y + 3.0, w: room, h: 14.0 }, text: cut, font: medium(11.0), color: ui.Color.mix_srgb(fill, ink, if s.look.dark { 0.94 * fade } else { 0.82 * fade }) })
-    if r.h < 31.0 { return }
+    if cut == "" || y < r.y + 4.0 && cut.ends_with("\u{2026}") && cut.len() < 8 { return }
+    out.push(Label { at: ui.Rect { x: r.x + 5.0, y, w: room, h: 14.0 }, text: cut, font: medium(11.0), color })
+    y += 14.0
+    if y + 14.0 > r.y + r.h { return }
     let size = plat.size_text(c.bytes)
     if width(size, 10.0, false) > room { return }
-    out.push(Label { at: ui.Rect { x: r.x + 5.0, y: r.y + 17.0, w: room, h: 13.0 }, text: size, font: font(10.0), color: ui.Color.mix_srgb(fill, ink, if s.look.dark { 0.72 * fade } else { 0.62 * fade }) })
+    out.push(Label { at: ui.Rect { x: r.x + 5.0, y, w: room, h: 13.0 }, text: size, font: font(10.0), color: ui.Color.mix_srgb(fill, ink, if s.look.dark { 0.72 * fade } else { 0.62 * fade }) })
+}
+
+/// Splits a name that does not fit in `room` where its first line ends: at the last space, mark
+/// or extension that leaves a few letters before it, or else at the last letter that fits.
+pub fn break_line(text: str, pt: f32, room: f32) -> (str, str) {
+    let limit = room * 1000.0 / pt
+    let w: f32 = 0.0
+    let fits: u64 = 0
+    let nice: u64 = 0
+    let n: u64 = 0
+    for ch in text.chars() {
+        w += advance(ch, true)
+        if (ch == 46 || ch == 32) && n > 2 { nice = n }
+        if w > limit { break }
+        n += 1
+        fits = n
+        if (ch == 45 || ch == 95) && n > 2 { nice = n }
+    }
+    let at = if nice > 0 { nice } else if fits > 0 { fits } else { 1 }
+    let first = ""
+    let more = ""
+    let i: u64 = 0
+    for ch in text.chars() { if i < at { first.push_char(ch) } else { more.push_char(ch) }; i += 1 }
+    (first.trim(), more.trim())
 }
 
 /// Advances of printable ASCII in San Francisco Text, in thousandths of an em, measured at 11 pt.

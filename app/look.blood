@@ -18,8 +18,8 @@ pub struct Look {
     pub hover: ui.Color
     pub press: ui.Color
     pub picked: ui.Color
-    /// A folder's title strip in the map.
-    pub strip: ui.Color
+    /// What folders in the map are filled with, from the outermost in.
+    pub strips: [ui.Color; 3]
     pub ink: ui.Color
 }
 
@@ -33,7 +33,7 @@ pub fn Look.of(dark: bool, contrast: bool) -> Look {
             line: c(if contrast { 0x77777B } else { 0x39393C }), text: c(0xE9E9EB)
             second: c(if contrast { 0xD0D0D4 } else { 0xA6A6AB }), third: c(if contrast { 0xA8A8AD } else { 0x77777C })
             accent: c(0x0A84FF), on_accent: c(0xFFFFFF), hover: c(0x343437), press: c(0x414145), picked: c(0x424246)
-            strip: c(0x37373A), ink: c(0xFFFFFF)
+            strips: [c(0x4A4A4F), c(0x39393D), c(0x2B2B2E)], ink: c(0xFFFFFF)
         }
     } else {
         Look {
@@ -41,10 +41,13 @@ pub fn Look.of(dark: bool, contrast: bool) -> Look {
             line: c(if contrast { 0x8A8A8E } else { 0xDEDEE1 }), text: c(0x1D1D1F)
             second: c(if contrast { 0x3E3E42 } else { 0x68686D }), third: c(if contrast { 0x5C5C61 } else { 0x97979C })
             accent: c(0x007AFF), on_accent: c(0xFFFFFF), hover: c(0xEBEBEE), press: c(0xE0E0E4), picked: c(0xDCDCE0)
-            strip: c(0xE4E5E8), ink: c(0x000000)
+            strips: [c(0xCDD1D8), c(0xE0E3E8), c(0xF0F1F4)], ink: c(0x000000)
         }
     }
 }
+
+/// Deeper folders take turns between the last two fills, so each stands out from the one around it.
+pub fn Look.folder(l: Look, tone: u16) -> ui.Color { l.strips[if tone > 2 { 2 - (tone % 2).to_u64() } else { tone.to_u64() }] }
 
 /// A cell's fill for a file kind.
 pub fn kind_color(k: plat.Kind, dark: bool) -> ui.Color {

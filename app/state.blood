@@ -158,6 +158,8 @@ pub struct State {
     pub shared: Vec<plat.mac.Used> = []
     /// How far the pinch in progress has gone.
     pub pinch: f32 = 0.0
+    /// It began with the whole map showing, so closing it further goes to the folder above.
+    pub leaving: bool = false
 
     pub saver: Option<plat.Saver> = .None
     pub saved_rev: u64 = 0

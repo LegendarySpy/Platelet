@@ -167,6 +167,7 @@ fn treemap(s: State, area: ui.Rect, mut v: ui.View<Msg>) {
             .Move => if pulled(s, e.x, e.y) { .Send(.DragItem) } else { let h = hit(s, e.x, e.y); if h == s.hover { .Take } else { .Send(.Hover(h)) } }
             .Up { .. } | .Cancel => .Send(.LetGo)
             .Leave => if s.hover is .None { .Take } else { .Send(.Hover(.None)) }
+            .Wheel { dx, dy, precise } => if e.mods.cmd { .Send(.Magnify { by: if precise { -dy / 100.0 } else { -dy / 40.0 }, x: e.x, y: e.y }) } else if s.map.view.zoom > 1.0 { .Send(.Pan { dx, dy, x: e.x, y: e.y }) } else { .Take }
             .Key { key, .. } => if for_window(key, e.mods) { .Pass } else { .Send(.Key { key, mods: e.mods }) }
             _ => .Pass
         }
@@ -231,6 +232,8 @@ fn marks(s: State, mut v: ui.View<Msg>) {
     for i in 0..s.map.lay.cells.len() { let c = s.map.lay.cells[i]; if c.node == p.node && c.skip == p.skip { found = .Some(i); break } }
     if found is .None && plat.is_inside(s.g.tree, p.node, s.place.node) && p.node != s.place.node { found = s.map.lay.cell_of(s.g.tree, p.node) }
     let .Some(i) = found else { return }
+    // Out of sight in a zoomed map: the folder around it is not what is selected.
+    if s.map.view.zoom > 1.0 && s.map.lay.cells[i].node != p.node && s.map.lay.cells[i].shape is .Open { .. } { return }
     let r = cell_rect(s.map.lay.cells[i], scale)
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: r.x - 1.0, y: r.y - 1.0, w: r.w + 2.0, h: r.h + 2.0 }, fill: ui.Color.clear(), border_w: 2.5, border_color: s.look.accent })
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: r.x + 1.5, y: r.y + 1.5, w: r.w - 3.0, h: r.h - 3.0 }, fill: ui.Color.clear(), border_w: 1.0, border_color: s.look.back.with_alpha(0.9) })

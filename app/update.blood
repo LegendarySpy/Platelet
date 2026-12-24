@@ -11,6 +11,10 @@ pub enum Msg {
     /// What was pressed is being dragged.
     DragItem
     LetGo
+    Magnify { by: f32, x: f32, y: f32 }
+    Pan { dx: f32, dy: f32, x: f32, y: f32 }
+    /// The next frame of a zoom asked for by key.
+    Zoom
     Turn { ix: u32 }
     ScrollSide { by: f32 }
     WidenSide { to: f32 }
@@ -43,6 +47,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { plat.
             let due = !(s.phase is .Filling) || now - s.arranged_ns > 240_000_000
             if (main && due) || side { rearrange = true; relist = true; if s.matches is .Some(_) { find(mut s) } }
             while plat.mac.next() is .Some(e) {
+                if e is .Pinch { by, began, x, y } { if pinch(mut s, by, began, x, y) { continue } }
                 happened(mut s, move e, mut cmds)
                 rearrange = true
                 relist = true
@@ -58,6 +63,9 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { plat.
             relist = true
         }
         .DragItem => { s.held = .None; drag(s); return }
+        .Magnify { by, x, y } => { s.map.aim = .None; magnify(mut s, factor(by), x, y); point_at(mut s, x, y); return }
+        .Pan { dx, dy, x, y } => { s.map.aim = .None; pan(mut s, dx, dy); point_at(mut s, x, y); return }
+        .Zoom => { zoom_on(mut s); return }
         .LetGo => { s.held = .None; return }
         .PressRow { ix, clicks, x, y } => { s.held = if s.rows[ix.to_u64()] is .Item { .. } { .Some((x, y)) } else { .None }; s.finding = false; press_row(mut s, ix.to_u64(), clicks); rearrange = true; relist = true }
         .Turn { ix } => { turn(mut s, ix.to_u64()); relist = true }
@@ -87,7 +95,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { plat.
             return
         }
         .Escape => {
-            if s.finding || !s.query.is_empty() { s.query = plat.Query {}; s.finding = false; s.isolate = false; find(mut s); cmds.focus(map_id()) } else { select(mut s, .None) }
+            if s.finding || !s.query.is_empty() { s.query = plat.Query {}; s.finding = false; s.isolate = false; find(mut s); cmds.focus(map_id()) } else if s.page is .Map && s.map.view.zoom > 1.0 { aim(mut s, 1.0) } else { select(mut s, .None) }
             rearrange = true
             relist = true
         }
@@ -117,6 +125,60 @@ fn quit(mut s: State) needs { plat.mac.Native, std.sys.Fs } {
     plat.mac.exit()
 }
 
+priv fn factor(by: f32) -> f64 { let f = 1.0 + by.to_f64(); if f < 0.5 { 0.5 } else if f > 2.0 { 2.0 } else { f } }
+
+/// Zooms with two fingers. Answers false when they ask for the folder above instead, by closing
+/// on a map that already showed whole.
+fn pinch(mut s: State, by: f32, began: bool, x: f32, y: f32) -> bool {
+    if began { s.pinch = 0.0; s.leaving = s.map.view.zoom <= 1.0 }
+    let m = s.areas().map
+    if !(s.page is .Map) || !m.contains(x, y) { return true }
+    s.map.aim = .None
+    if by > 0.0 { s.leaving = false }
+    let before = s.pinch
+    s.pinch += by
+    if s.leaving { return !(before > -0.25 && s.pinch <= -0.25) }
+    magnify(mut s, factor(by), x - m.x, y - m.y)
+    point_at(mut s, x - m.x, y - m.y)
+    true
+}
+
+fn aimed(s: State) -> f64 { match s.map.aim { .Some((zoom, _, _)) => zoom, .None => s.map.view.zoom } }
+
+/// Starts toward a zoom around the selected cell, or the middle of what shows.
+fn aim(mut s: State, zoom: f64) {
+    let m = s.areas().map
+    let x = m.w / 2.0
+    let y = m.h / 2.0
+    if s.sel is .Some(p) {
+        for c in s.map.lay.cells {
+            let (cx, cy) = (c.x + c.w / 2.0, c.y + c.h / 2.0)
+            if c.node == p.node && c.skip == p.skip && cx > 0.0 && cy > 0.0 && cx < m.w && cy < m.h { x = cx; y = cy }
+        }
+    }
+    s.map.aim = .Some((plat.View { zoom, ..s.map.view }.kept(m.w, m.h).zoom, x, y))
+    if s.system.still { zoom_on(mut s) }
+}
+
+fn zoom_on(mut s: State) {
+    let .Some((zoom, x, y)) = s.map.aim else { return }
+    let left = zoom / s.map.view.zoom
+    if s.system.still || (left > 0.99 && left < 1.01) { s.map.aim = .None } else { left = left.sqrt().sqrt() }
+    magnify(mut s, left, x, y)
+}
+
+/// Shows the whole map again when what is selected is outside the part that shows.
+fn uncover(mut s: State) {
+    let .Some(p) = s.sel else { return }
+    if s.map.view.zoom <= 1.0 || p.node == s.place.node { return }
+    let m = s.areas().map
+    if s.map.lay.cell_of(s.g.tree, p.node) is .Some(i) {
+        let c = s.map.lay.cells[i]
+        if (c.node == p.node || !(c.shape is .Open { .. })) && c.x < m.w && c.y < m.h && c.x + c.w > 0.0 && c.y + c.h > 0.0 { return }
+    }
+    aim(mut s, 1.0)
+}
+
 /// Something from outside the window.
 fn happened(mut s: State, move e: plat.mac.Event, mut cmds: ui.Cmds<Msg>) needs { plat.mac.Native, std.sys.Fs } {
     match move e {
@@ -125,13 +187,7 @@ fn happened(mut s: State, move e: plat.mac.Event, mut cmds: ui.Cmds<Msg>) needs 
             press_key(mut s, key, ui.Mods {}, mut cmds)
         } else { choose(mut s, tag, mut cmds) }
         .Context { x, y } => context(mut s, x, y)
-        .Pinch { by, began, x, y } => {
-            if began { s.pinch = 0.0 }
-            let before = s.pinch
-            s.pinch += by
-            if before < 0.25 && s.pinch >= 0.25 { press(mut s, cell_at(s, x, y)); zoom_toward(mut s, x, y) }
-            if before > -0.25 && s.pinch <= -0.25 { up(mut s) }
-        }
+        .Pinch { .. } => up(mut s)
         .SmartZoom { x, y } => if cell_at(s, x, y) is .Some(_) { zoom_toward(mut s, x, y) } else { up(mut s) }
         .DragEnded { trash } => if trash { trash_picked(mut s) }
         .Changed { token, event, lost, caught_up, paths } => take_changes(mut s, token, event, lost, caught_up, paths)
@@ -189,6 +245,9 @@ fn act(mut s: State, a: Act, mut cmds: ui.Cmds<Msg>) needs { plat.mac.Native, st
         .Forward => travel(mut s, false)
         .Up => up(mut s)
         .ZoomIn => double(mut s)
+        .Bigger => aim(mut s, aimed(s) * 1.5)
+        .Smaller => aim(mut s, aimed(s) / 1.5)
+        .Whole => aim(mut s, 1.0)
         .OpenItem => plat.mac.open(s.path_of(id).view_of())
         .Reveal => plat.mac.reveal(s.path_of(id).view_of())
         .QuickLook => plat.mac.quick_look(s.path_of(id).view_of(), true, picked_rect(s))
@@ -262,6 +321,8 @@ pub fn go(mut s: State, to: plat.Place, remember: bool) {
     s.map.before = move s.map.tris
     s.map.tris = []
     s.place = to
+    s.map.view = plat.View {}
+    s.map.aim = .None
     arrange(mut s)
     if !inward && plat.is_inside(s.g.tree, old.node, to.node) { from = place_rect(s, old) }
     s.map.inward = inward
@@ -384,7 +445,7 @@ fn press_key(mut s: State, key: ui.KeyIn, mods: ui.Mods, mut cmds: ui.Cmds<Msg>)
             .Backspace => .Trash
             .Up => .Up
             .Down => .ZoomIn
-            .Char { ch } => if ch == 'c' { .CopyFile } else if ch == 'z' { .PutBack } else { .None }
+            .Char { ch } => if ch == '=' { .Bigger } else if ch == 'c' { .CopyFile } else if ch == 'z' { .PutBack } else { .None }
             _ => .None
         }
         act(mut s, a, mut cmds)
@@ -465,6 +526,7 @@ fn press_row(mut s: State, ix: u64, clicks: u32) needs { plat.mac.Native, std.sy
             s.page = .Map
             select(mut s, .Some(plat.Place { node }))
             if !plat.is_inside(s.g.tree, node, s.place.node) && node != bdu.ROOT_ID { go(mut s, plat.Place { node: s.g.tree.nodes[plat.at(node)].parent }, true) }
+            uncover(mut s)
             if clicks == 2 { if node == bdu.ROOT_ID { go(mut s, plat.Place { node }, true) } else { double(mut s) } }
         }
     }
@@ -496,6 +558,7 @@ fn step_row(mut s: State, down: bool) needs { plat.mac.Native } {
         if s.rows[i] is .Item { node, .. } {
             select(mut s, .Some(plat.Place { node }))
             if !plat.is_inside(s.g.tree, node, s.place.node) && node != bdu.ROOT_ID { go(mut s, plat.Place { node: s.g.tree.nodes[plat.at(node)].parent }, true) }
+            uncover(mut s)
             return
         }
     }

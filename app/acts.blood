@@ -14,12 +14,13 @@ pub enum Act {
     AllSizes, Over10M, Over100M, Over1G, Under1M
     AnyAge, ThisWeek, ThisMonth, ThisYear, OverYear
     Settings
+    Bigger, Smaller, Whole
 }
 
-pub const ACTS: [Act; 44] = [
+pub const ACTS: [Act; 47] = [
     .None, .ScanFolder, .ScanHome, .Rescan, .Stop, .Back, .Forward, .Up, .ZoomIn, .OpenItem, .Reveal, .QuickLook, .GetInfo, .CopyFile, .CopyPath
     .RescanFolder, .Trash, .PutBack, .Find, .Isolate, .ClearFilters, .ShowSide, .ShowInfo, .ShowLegend, .ByKind, .ByFolder, .ByAge, .ByGuard
-    .Snapshots, .DiskUtility, .TimeMachine, .KeepIndex, .ForgetIndex, .AllSizes, .Over10M, .Over100M, .Over1G, .Under1M, .AnyAge, .ThisWeek, .ThisMonth, .ThisYear, .OverYear, .Settings
+    .Snapshots, .DiskUtility, .TimeMachine, .KeepIndex, .ForgetIndex, .AllSizes, .Over10M, .Over100M, .Over1G, .Under1M, .AnyAge, .ThisWeek, .ThisMonth, .ThisYear, .OverYear, .Settings, .Bigger, .Smaller, .Whole
 ]
 /// Menu numbers past the commands stand for the file kinds.
 pub const KIND_TAG: u64 = 100
@@ -45,6 +46,8 @@ pub fn State.can(s: State, a: Act) -> bool {
         .Forward => s.ahead.len() > 0 && map
         .Up => map && (s.place.skip > 0 || s.place.node != bdu.ROOT_ID)
         .ZoomIn => match s.sel { .Some(p) => map && (p.skip > 0 || is_folder(s.g.tree, p.node)), .None => false }
+        .Bigger => map && s.map.view.zoom < plat.MOST_ZOOM
+        .Smaller | .Whole => map && s.map.view.zoom > 1.0
         .OpenItem | .Reveal | .QuickLook | .GetInfo | .CopyFile | .CopyPath => one
         .RescanFolder => match s.picked() { .Some(id) => map && is_folder(s.g.tree, id) && !(s.phase is .Filling), .None => false }
         .Trash => match s.picked() { .Some(id) => map && s.trash_refusal(id) == "", .None => false }
@@ -129,6 +132,10 @@ pub fn menu_bar() -> str {
     line(mut m, .ShowLegend, "Show Legend", "@~l")
     line(mut m, .ShowSide, "Show Sidebar", "@~s")
     line(mut m, .ShowInfo, "Show Details", "@~i")
+    mark(mut m, "-")
+    line(mut m, .Bigger, "Zoom In", "@+")
+    line(mut m, .Smaller, "Zoom Out", "@-")
+    line(mut m, .Whole, "Show Whole Map", "@0")
     mark(mut m, "-")
     line(mut m, .Snapshots, "Storage and Snapshots", "@$$s")
     mark(mut m, "-")

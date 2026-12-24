@@ -23,9 +23,15 @@ pub struct Cell {
     pub skip: u32 = 0
     pub count: u32 = 0
     pub bytes: u64
+    /// The biggest of a rest's items.
+    pub most: u64 = 0
     /// The first cell after this one that is not inside it.
     pub end: u32 = 0
     pub depth: u16 = 0
+    /// How many folders are drawn around it, which sets how far apart it stands.
+    pub level: u16 = 0
+    /// Which folder fill it takes: its level, or that of the folder whose title it shares.
+    pub tone: u16 = 0
     pub kind: Kind = .Other
     pub shape: Shape = .File
 }
@@ -34,26 +40,75 @@ pub struct Cell {
 @derive(Copy, Eq)
 pub struct Place { pub node: bdu.NodeId, pub skip: u32 = 0 }
 
-pub const TITLE_H: f32 = 17.0
+/// The part of the map on screen: how much bigger than the window it is, and how far in the
+/// window's corner lies.
+@derive(Copy)
+pub struct View { pub zoom: f64 = 1.0, pub x: f64 = 0.0, pub y: f64 = 0.0 }
+
+pub const MOST_ZOOM: f64 = 256.0
+
+/// The view kept to the map, `w` by `h` points being the window's room for it.
+pub fn View.kept(v: View, w: f32, h: f32) -> View {
+    let zoom = if v.zoom < 1.0 { 1.0 } else if v.zoom > MOST_ZOOM { MOST_ZOOM } else { v.zoom }
+    View { zoom, x: within(v.x, w.to_f64() * (zoom - 1.0)), y: within(v.y, h.to_f64() * (zoom - 1.0)) }
+}
+
+priv fn within(v: f64, most: f64) -> f64 { if v < 0.0 { 0.0 } else if v > most { most } else { v } }
+
+/// The height of a title strip: taller for the outermost folders.
+pub fn title_height(level: u16) -> f32 { if level == 0 { 21.0 } else { 17.0 } }
+
+/// The space between neighbors: widest between the outermost, so that folders read as groups.
+pub fn gap(level: u16, w: f32, h: f32) -> f32 {
+    let most: f32 = widest(level)
+    let g = (if w < h { w } else { h }) / 10.0
+    if g < 1.0 { 1.0 } else if g > most { most } else { g }
+}
+
+priv fn widest(level: u16) -> f32 { if level == 0 { 4.0 } else if level == 1 { 2.0 } else { 1.0 } }
+
 /// The smallest cell drawn on its own, in square points.
 const LEAST: f64 = 14.0
+/// The smallest folder drawn open, in square points.
+const LEAST_OPEN: f64 = 320.0
 const DEEPEST: u16 = 48
+/// Cells this far outside the window are still laid out, so the map can shift a little.
+const MARGIN: f64 = 64.0
 
-pub struct Layout { pub cells: Vec<Cell> = [], pub total: u64 = 0 }
+pub struct Layout { pub cells: Vec<Cell> = [], pub total: u64 = 0, pub zoomed: bool = false, pub w: f64 = 0.0, pub h: f64 = 0.0 }
 
 @derive(Copy)
-priv struct Item { priv bytes: u64, priv node: bdu.NodeId, priv skip: u32 = 0, priv count: u32 = 0 }
+priv struct Item { priv bytes: u64, priv node: bdu.NodeId, priv skip: u32 = 0, priv rest: Rest = Rest {} }
 @derive(Copy)
 priv struct Room { priv x: f64, priv y: f64, priv w: f64, priv h: f64 }
 
+/// Where something goes. `plan` is its room with the whole map in the window: rows are always
+/// chosen by it, so zooming in makes cells bigger and never moves them past each other.
+@derive(Copy)
+priv struct Spot {
+    priv room: Room
+    priv plan: Room
+    priv depth: u16 = 0
+    priv level: u16 = 0
+    priv titles: u16 = 0
+    priv planned: u16 = 0
+}
+
 /// Lays `place` out over `w` by `h` points. With `only`, the map holds search matches alone.
-pub fn lay_out(t: bdu.Tree, place: Place, only: Option<Matches>, w: f32, h: f32) -> Layout {
-    let l = Layout {}
-    let around = kind_at(t, place.node)
-    fill(mut l, t, only, place, Room { x: 0.0, y: 0.0, w: w.to_f64(), h: h.to_f64() }, 0, 0, around)
-    for i in 0..l.cells.len() { if l.cells[i].depth == 0 { l.total += l.cells[i].bytes } }
+pub fn lay_out(t: bdu.Tree, place: Place, only: Option<Matches>, w: f32, h: f32) -> Layout { lay_out_view(t, place, only, w, h, View {}) }
+
+/// Lays out what shows of `place` through `view`, in the window's points.
+pub fn lay_out_view(t: bdu.Tree, place: Place, only: Option<Matches>, w: f32, h: f32, view: View) -> Layout {
+    let l = Layout { w: w.to_f64(), h: h.to_f64(), zoomed: view.zoom > 1.0 }
+    let g = widest(0).to_f64()
+    let plan = Room { x: g, y: g, w: l.w - g, h: l.h - g }
+    let room = Room { x: g - view.x, y: g - view.y, w: l.w * view.zoom - g, h: l.h * view.zoom - g }
+    l.total = fill(mut l, t, only, place, Spot { room, plan }, kind_at(t, place.node))
     l
 }
+
+/// Shifts every cell.
+pub fn Layout.shift(mut l: Layout, x: f32, y: f32) { for i in 0..l.cells.len() { l.cells[i].x += x; l.cells[i].y += y } }
 
 @inline
 pub fn weight(t: bdu.Tree, only: Option<Matches>, id: bdu.NodeId) -> u64 {
@@ -69,48 +124,71 @@ pub fn biggest(t: bdu.Tree, only: Option<Matches>, dir: bdu.NodeId, least: u64) 
     let rest = Rest {}
     for c in kids(t, dir) {
         let b = weight(t, only, c)
-        if b >= least && b > 0 { out.push((b, c)) } else if b > 0 { rest.bytes += b; rest.count += 1 }
+        if b >= least && b > 0 { out.push((b, c)) } else if b > 0 { rest.add(b) }
     }
-    out.sort_by { (a: (u64, bdu.NodeId), b: (u64, bdu.NodeId)) -> Ordering => b.0.cmp(a.0).then(a.1.raw.cmp(b.1.raw)) }
+    by_size(mut out)
     (out, rest)
 }
 
-@derive(Copy)
-pub struct Rest { pub bytes: u64 = 0, pub count: u32 = 0 }
+priv fn by_size(mut all: Vec<(u64, bdu.NodeId)>) {
+    all.sort_by { (a: (u64, bdu.NodeId), b: (u64, bdu.NodeId)) -> Ordering => b.0.cmp(a.0).then(a.1.raw.cmp(b.1.raw)) }
+}
 
-priv fn fill(mut l: Layout, t: bdu.Tree, only: Option<Matches>, place: Place, room: Room, depth: u16, titles: u16, around: Option<Kind>) {
-    if room.w < 1.0 || room.h < 1.0 { return }
-    let area = room.w * room.h
+/// Items too small to be drawn on their own: how much they hold, how many they are, the biggest.
+@derive(Copy)
+pub struct Rest { pub bytes: u64 = 0, pub count: u32 = 0, pub most: u64 = 0 }
+
+priv fn Rest.add(mut r: Rest, bytes: u64) { r.bytes += bytes; r.count += 1; if bytes > r.most { r.most = bytes } }
+
+/// Fills a spot with what `place` holds, and answers how much that is.
+priv fn fill(mut l: Layout, t: bdu.Tree, only: Option<Matches>, place: Place, s: Spot, around: Option<Kind>) -> u64 {
+    if s.room.w < 1.0 || s.room.h < 1.0 { return 0 }
+    let area = s.plan.w * s.plan.h
+    if area < LEAST_OPEN { area = LEAST_OPEN }
     let items: Vec<Item> = []
     let sum: u64 = 0
     if place.skip == 0 {
         for c in kids(t, place.node) { sum += weight(t, only, c) }
-        if sum == 0 { return }
-        let least = (LEAST * sum.to_f64() / area).to_u64() + 1
-        let (big, rest) = biggest(t, only, place.node, least)
+        if sum == 0 { return 0 }
+        let (big, rest) = biggest(t, only, place.node, (LEAST * sum.to_f64() / area).to_u64() + 1)
         for (b, c) in big { items.push(Item { bytes: b, node: c }) }
         add_rest(mut items, place.node, big.len().to_u32(), rest)
     } else {
         let (all, _) = biggest(t, only, place.node, 1)
         let from = place.skip.to_u64()
         for i in from..all.len() { sum += all[i].0 }
-        if sum == 0 { return }
+        if sum == 0 { return 0 }
         let least = (LEAST * sum.to_f64() / area).to_u64() + 1
         let rest = Rest {}
         let shown: u64 = from
         for i in from..all.len() {
-            if all[i].0 >= least || i < from + 16 { items.push(Item { bytes: all[i].0, node: all[i].1 }); shown = i + 1 } else { rest.bytes += all[i].0; rest.count += 1 }
+            if all[i].0 >= least || i < from + 16 { items.push(Item { bytes: all[i].0, node: all[i].1 }); shown = i + 1 } else { rest.add(all[i].0) }
         }
         add_rest(mut items, place.node, shown.to_u32(), rest)
     }
-    squarify(mut l, t, only, items, sum, room, depth, titles, around)
+    squarify(mut l, t, only, items, sum, s, around)
+    sum
+}
+
+/// Fills a spot with a folder's smaller items once there is room to see them: those near the
+/// biggest one's size, and the others gathered again.
+priv fn fill_rest(mut l: Layout, t: bdu.Tree, only: Option<Matches>, it: Item, s: Spot, around: Option<Kind>) {
+    let (all, _) = biggest(t, only, it.node, 1)
+    let items: Vec<Item> = []
+    let rest = Rest {}
+    let from = it.skip.to_u64()
+    for i in from..all.len() {
+        if all[i].0 >= it.rest.most / 8 { items.push(Item { bytes: all[i].0, node: all[i].1 }) } else { rest.add(all[i].0) }
+    }
+    add_rest(mut items, it.node, it.skip + items.len().to_u32(), rest)
+    squarify(mut l, t, only, items, it.bytes, s, around)
 }
 
 /// Puts the gathered small items where their combined size belongs in the order.
 priv fn add_rest(mut items: Vec<Item>, dir: bdu.NodeId, skip: u32, rest: Rest) {
     if rest.bytes == 0 { return }
     let i = items.len()
-    items.push(Item { bytes: rest.bytes, node: dir, skip, count: rest.count })
+    items.push(Item { bytes: rest.bytes, node: dir, skip, rest })
     while i > 0 && items[i - 1].bytes < rest.bytes {
         let a = items[i - 1]
         items[i - 1] = items[i]
@@ -121,9 +199,11 @@ priv fn add_rest(mut items: Vec<Item>, dir: bdu.NodeId, skip: u32, rest: Rest) {
 
 /// Squarified treemap (Bruls, Huizing and van Wijk, 2000): fills rows along the shorter side and
 /// ends each row when one more item would make its cells longer and thinner.
-priv fn squarify(mut l: Layout, t: bdu.Tree, only: Option<Matches>, items: [Item], sum: u64, room: Room, depth: u16, titles: u16, around: Option<Kind>) {
-    let scale = room.w * room.h / sum.to_f64()
-    let left = room
+priv fn squarify(mut l: Layout, t: bdu.Tree, only: Option<Matches>, items: [Item], sum: u64, s: Spot, around: Option<Kind>) {
+    let scale = s.plan.w * s.plan.h / sum.to_f64()
+    let kx = s.room.w / s.plan.w
+    let ky = s.room.h / s.plan.h
+    let left = s.plan
     let i: u64 = 0
     while i < items.len() {
         let side = if left.w < left.h { left.w } else { left.h }
@@ -145,7 +225,10 @@ priv fn squarify(mut l: Layout, t: bdu.Tree, only: Option<Matches>, items: [Item
         for k in i..(i + n) {
             let len = items[k].bytes.to_f64() * scale / thick
             let r = if left.w < left.h { Room { x: left.x + along, y: left.y, w: len, h: thick } } else { Room { x: left.x, y: left.y + along, w: thick, h: len } }
-            put(mut l, t, only, items[k], sum, r, depth, titles, around)
+            let room = Room { x: s.room.x + (r.x - s.plan.x) * kx, y: s.room.y + (r.y - s.plan.y) * ky, w: r.w * kx, h: r.h * ky }
+            if room.x < l.w + MARGIN && room.y < l.h + MARGIN && room.x + room.w > -MARGIN && room.y + room.h > -MARGIN {
+                put(mut l, t, only, items[k], sum, Spot { room, plan: r, ..s }, around)
+            }
             along += len
         }
         left = if left.w < left.h { Room { y: left.y + thick, h: left.h - thick, ..left } } else { Room { x: left.x + thick, w: left.w - thick, ..left } }
@@ -161,31 +244,60 @@ priv fn ratio(side: f64, row: f64, big: f64, small: f64) -> f64 {
     if a > b { a } else { b }
 }
 
-priv fn put(mut l: Layout, t: bdu.Tree, only: Option<Matches>, it: Item, sum: u64, r: Room, depth: u16, titles: u16, around: Option<Kind>) {
+/// Whether a folder is too small to be drawn open.
+priv fn is_small(r: Room) -> bool { r.w < 12.0 || r.h < 12.0 || r.w * r.h < LEAST_OPEN }
+
+/// How much of its title strip a folder has room for: all of it from 84 by 52 points. Past the
+/// third title above it a folder has to be big, so a deep path does not spend the map on names.
+priv fn title_part(r: Room, titles: u16) -> f64 {
+    let (w, h) = if titles < 3 { (r.w / 84.0, r.h / 52.0) } else { (r.w / 240.0, r.h / 150.0) }
+    let over = (if w < h { w } else { h }) - 1.0
+    if over < 0.0 { 0.0 } else if over > 0.2 { 1.0 } else { over * 5.0 }
+}
+
+/// The room inside a folder with `strip` of its title showing.
+priv fn inside_of(r: Room, level: u16, strip: f64) -> Room {
+    let edge = 1.0 + strip * (if level == 0 { 2.0 } else { 1.0 })
+    let top = edge + strip * (title_height(level).to_f64() - edge)
+    // Cells leave their gap on the right and below, the last ones inside the folder too.
+    let far = edge + (gap(level, r.w.to_f32(), r.h.to_f32()) - widest(level + 1)).to_f64()
+    Room { x: r.x + edge, y: r.y + top, w: r.w - edge - far, h: r.h - top - far }
+}
+
+priv fn put(mut l: Layout, t: bdu.Tree, only: Option<Matches>, it: Item, sum: u64, s: Spot, around: Option<Kind>) {
     let i = l.cells.len()
-    let cell = Cell { x: r.x.to_f32(), y: r.y.to_f32(), w: r.w.to_f32(), h: r.h.to_f32(), node: it.node, skip: it.skip, count: it.count, bytes: it.bytes, depth }
-    if it.skip > 0 || it.count > 0 {
+    let r = s.room
+    let cell = Cell { x: r.x.to_f32(), y: r.y.to_f32(), w: r.w.to_f32(), h: r.h.to_f32(), node: it.node, skip: it.skip, count: it.rest.count, bytes: it.bytes, most: it.rest.most, depth: s.depth, level: s.level, tone: s.level }
+    if it.rest.count > 0 {
+        if it.rest.most.to_f64() * r.w * r.h >= 2.0 * LEAST * it.bytes.to_f64() { fill_rest(mut l, t, only, it, s, around); return }
         cell.shape = .Rest
         cell.kind = around ?? .Other
     } else if !(t.nodes[at(it.node)].flags.kind() is .Dir) {
         cell.kind = kind_of(name_bytes(t, it.node), around)
     } else {
         let inside = kind_inside(t, it.node, around)
-        let closed = depth >= DEEPEST || r.w < 12.0 || r.h < 12.0 || r.w * r.h < 320.0 || is_package(extension(name_bytes(t, it.node)))
-        if closed {
+        if s.depth >= DEEPEST || is_small(r) || is_package(extension(name_bytes(t, it.node))) {
             cell.shape = .Folder
             cell.kind = kind_of_most(t, it.node, inside)
         } else {
-            // Titles stop after a few levels, and a folder with a single folder in it shares its
-            // title, so a deep path does not spend the map on its own names.
-            let alone = it.bytes == sum && l.cells.len() > 0 && depth > 0
-            let titled = !alone && titles < 3 && r.w >= 84.0 && r.h >= 52.0
-            cell.shape = .Open { titled }
+            // A folder with a single folder in it shares its title.
+            let alone = it.bytes == sum && l.cells.len() > 0 && s.depth > 0
+            let next = Spot { depth: s.depth + 1, ..s }
+            if alone { cell.tone = s.level - 1 } else {
+                // A strip there from the start is there in full, and later ones grow in.
+                let planned = title_part(s.plan, s.planned) > 0.0
+                let part = if planned { 1.0 } else { title_part(r, s.titles) }
+                cell.shape = .Open { titled: part >= 1.0 }
+                next.level += 1
+                next.room = inside_of(r, s.level, part)
+                if part >= 1.0 { next.titles += 1 }
+                if planned { next.planned += 1 }
+                if !is_small(s.plan) { next.plan = inside_of(s.plan, s.level, if planned { 1.0 } else { 0.0 }) }
+            }
+            if alone { cell.shape = .Open { titled: false } }
             cell.kind = inside ?? .Other
             l.cells.push(cell)
-            let edge: f64 = if alone { 0.0 } else if titled { 2.0 } else { 0.5 }
-            let top: f64 = if titled { TITLE_H.to_f64() } else { edge }
-            fill(mut l, t, only, Place { node: it.node }, Room { x: r.x + edge, y: r.y + top, w: r.w - 2.0 * edge, h: r.h - top - edge }, depth + 1, if titled { titles + 1 } else { titles }, inside)
+            let _ = fill(mut l, t, only, Place { node: it.node }, next, inside)
             l.cells[i].end = l.cells.len().to_u32()
             return
         }
@@ -213,7 +325,7 @@ pub fn Layout.cell_of(l: Layout, t: bdu.Tree, id: bdu.NodeId) -> Option<u64> {
         if cur == bdu.ROOT_ID { return .None }
         let up = t.nodes[at(cur)].parent
         // Not drawn itself, so it is among its folder's smaller items when the folder is open.
-        for i in 0..l.cells.len() { if l.cells[i].node == up && (l.cells[i].shape is .Rest) { return .Some(i) } }
+        for i in 0..l.cells.len() { if l.cells[i].node == up && (l.cells[i].shape is .Rest) && (!l.zoomed || t.nodes[at(cur)].dsize <= l.cells[i].most) { return .Some(i) } }
         cur = up
     }
 }

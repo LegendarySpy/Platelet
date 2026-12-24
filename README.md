@@ -4,7 +4,8 @@ A map of what is taking up space on your Mac. Every file is a rectangle as large
 
 ![The map of a folder, with one video selected](docs/map.png)
 
-- Click to select, double-click a folder to go in, pinch or double-tap to zoom.
+- Click to select, double-click a folder to go in.
+- Pinch to zoom in around the pointer and read more names, and scroll with two fingers to move around. Escape shows the whole map again.
 - Drag a rectangle to the Trash in the window or in the Dock, or press Command-Delete. Put Back undoes it.
 - Color by file type, folder, age, or what macOS protects.
 - Search by name, kind, size, or date. Command-Shift-F shows only the matches.
@@ -14,7 +15,7 @@ Platelet uses no network and collects nothing. It keeps the names, sizes, and da
 
 | | |
 |---|---|
-| ![Dark mode, with the legend](docs/dark.png) | ![Searching](docs/search.png) |
+| ![Dark mode](docs/dark.png) | ![Searching](docs/search.png) |
 
 ## Build
 
@@ -22,9 +23,9 @@ You need an Apple Silicon Mac with macOS 15 or later, the Xcode command line too
 
 ```sh
 tools/build.sh               # makes build/Platelet.app
-blood test core              # 24 tests
+blood test core              # 25 tests
 blood test mac               # 6 tests
-blood test app               # 7 tests
+blood test app               # 9 tests
 ```
 
 The app is signed for your own Mac only. To give it to others, sign it with a Developer ID and have Apple notarize it.

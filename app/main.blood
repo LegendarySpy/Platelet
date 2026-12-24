@@ -26,6 +26,7 @@ fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.on_quit(.Closed)
     sh.fd(s.wake_fd, .Wake)
     if s.menu_at is .Some(_) { sh.every("menu", std.time.millis(5), .OpenMenu) }
+    if s.map.aim is .Some(_) { sh.every("zoom", std.time.millis(8), .Zoom) }
     if s.saver is .Some(_) { sh.every("save", std.time.millis(30), .SaveMore) }
     if !s.changed.is_empty() || s.missed { sh.every("changes", std.time.seconds(10), .Refresh) }
 }

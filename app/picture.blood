@@ -68,6 +68,11 @@ fn shoot(mut s: plat.app.State, a: plat.app.Lane, b: plat.app.Lane, args: Vec<st
     if has(args, "disk") { s.page = .Map; plat.app.show_disk(mut s) }
     plat.app.list_rows(mut s)
     plat.app.arrange(mut s)
+    let zoom = after(args, "zoom")
+    if zoom != "" {
+        let m = s.areas().map
+        plat.app.magnify(mut s, size(zoom).to_f64(), m.w / 2.0, m.h / 2.0)
+    }
     let settled: u64 = 0
     for _ in 0..80u64 {
         if has(args, "disk") { while plat.mac.next() is .Some(e) { plat.app.happened(mut s, move e, mut ui.Cmds.new<plat.app.Msg>()) } }
