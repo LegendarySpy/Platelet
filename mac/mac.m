@@ -126,6 +126,12 @@ static size_t answer(NSData *text) {
 static PlatTarget *g_target;
 
 @implementation PlatTarget
+// The toolkit answers a quit from the system with "canceled" and leaves a moment later, which would
+// stop a logout. This leaves the same way without that answer.
+- (void)quit:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply {
+    (void)event; (void)reply;
+    [NSApp.delegate applicationShouldTerminate:NSApp];
+}
 - (void)command:(NSMenuItem *)item { post_event(EV_COMMAND, item.tag, 0, 0, 0, nil); }
 - (void)pick:(NSMenuItem *)item { self.chosen = item.tag; }
 - (void)openWith:(NSMenuItem *)item {
@@ -305,7 +311,13 @@ static int64_t look(void) {
         | (ws.accessibilityDisplayShouldIncreaseContrast ? 4 : 0);
 }
 
-int64_t plat_look(void) { [NSApplication sharedApplication]; return look(); }
+int64_t plat_look(void) {
+    // Plat reopens its last folder itself; AppKit's own restoring would only add its question about
+    // reopening windows after a crash, in the way of the first window.
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{ @"ApplePersistenceIgnoreState": @YES }];
+    [NSApplication sharedApplication];
+    return look();
+}
 
 @interface PlatWatcher : NSObject
 @end
@@ -338,6 +350,9 @@ bool plat_adopt(const uint8_t *menu, size_t n) {
     [g_window setFrameAutosaveName:@"Main"];
     g_target.nextResponder = g_window.nextResponder;
     g_window.nextResponder = g_target;
+
+    [NSAppleEventManager.sharedAppleEventManager setEventHandler:g_target andSelector:@selector(quit:reply:)
+                                                   forEventClass:kCoreEventClass andEventID:kAEQuitApplication];
 
     static PlatWatcher *watcher;
     watcher = [PlatWatcher new];
