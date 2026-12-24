@@ -1,0 +1,103 @@
+/// Colors and type, one set for light and one for dark.
+namespace plat.app
+
+@derive(Copy)
+pub struct Look {
+    pub dark: bool
+    /// Behind the map, and so between its cells.
+    pub back: ui.Color
+    /// The toolbar and bottom bar.
+    pub bar: ui.Color
+    pub side: ui.Color
+    pub line: ui.Color
+    pub text: ui.Color
+    pub second: ui.Color
+    pub third: ui.Color
+    pub accent: ui.Color
+    pub on_accent: ui.Color
+    pub hover: ui.Color
+    pub press: ui.Color
+    pub picked: ui.Color
+    /// A folder's title strip in the map.
+    pub strip: ui.Color
+    pub ink: ui.Color
+}
+
+fn c(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+fn k(rgb: u32, a: f32) -> ui.Color { ui.Color.from_rgb(rgb, a) }
+
+pub fn Look.of(dark: bool, contrast: bool) -> Look {
+    if dark {
+        Look {
+            dark: true, back: c(0x1B1B1D), bar: c(0x262628), side: k(0x262628, 0.0)
+            line: c(if contrast { 0x77777B } else { 0x39393C }), text: c(0xE9E9EB)
+            second: c(if contrast { 0xD0D0D4 } else { 0xA6A6AB }), third: c(if contrast { 0xA8A8AD } else { 0x77777C })
+            accent: c(0x0A84FF), on_accent: c(0xFFFFFF), hover: c(0x343437), press: c(0x414145), picked: c(0x424246)
+            strip: c(0x37373A), ink: c(0xFFFFFF)
+        }
+    } else {
+        Look {
+            dark: false, back: c(0xFFFFFF), bar: c(0xF7F7F8), side: k(0xF2F2F4, 0.0)
+            line: c(if contrast { 0x8A8A8E } else { 0xDEDEE1 }), text: c(0x1D1D1F)
+            second: c(if contrast { 0x3E3E42 } else { 0x68686D }), third: c(if contrast { 0x5C5C61 } else { 0x97979C })
+            accent: c(0x007AFF), on_accent: c(0xFFFFFF), hover: c(0xEBEBEE), press: c(0xE0E0E4), picked: c(0xDCDCE0)
+            strip: c(0xE4E5E8), ink: c(0x000000)
+        }
+    }
+}
+
+/// A cell's fill for a file kind.
+pub fn kind_color(k: plat.Kind, dark: bool) -> ui.Color {
+    let rgb: u32 = if dark {
+        match k {
+            .Document => 0x3B629B, .App => 0x6A56A6, .Image => 0x2C776D, .Video => 0x4A51A3, .Audio => 0x96496F, .Archive => 0x8D6223
+            .Code => 0x2A6F8A, .Model => 0x7B489C, .Cache => 0x767033, .System => 0x5D6067, .Other => 0x505C6B
+        }
+    } else {
+        match k {
+            .Document => 0x9CC0F0, .App => 0xC3B1F1, .Image => 0x90D3C8, .Video => 0xA6ABF0, .Audio => 0xEFAECF, .Archive => 0xEFC583
+            .Code => 0x94D0E6, .Model => 0xD4A9EA, .Cache => 0xDFD392, .System => 0xC3C6CC, .Other => 0xB7C2D0
+        }
+    }
+    ui.Color.from_rgb(rgb, 1.0)
+}
+
+/// How long ago a file changed, in the steps the age colors and their legend use.
+pub const AGES: [str; 5] = ["This Week", "This Month", "This Year", "3 Years", "Older"]
+
+pub fn age_step(mtime: i64, now: i64) -> u64 {
+    let days = (now - mtime) / 86_400
+    if days < 7 { 0 } else if days < 31 { 1 } else if days < 365 { 2 } else if days < 1095 { 3 } else { 4 }
+}
+
+pub fn age_color(step: u64, dark: bool) -> ui.Color {
+    let light: [u32; 5] = [0x7DB3F2, 0x9FC5F1, 0xBFD5EF, 0xD0D8E1, 0xCFCFD2]
+    let dim: [u32; 5] = [0x3E7CC4, 0x3C6697, 0x3B526E, 0x424A54, 0x47474B]
+    ui.Color.from_rgb(if dark { dim[step] } else { light[step] }, 1.0)
+}
+
+pub const GUARDS: [str; 4] = ["Ordinary", "Can Be Made Again", "Managed by an App", "System"]
+
+pub fn guard_color(g: plat.Guard, dark: bool) -> ui.Color {
+    let light: [u32; 4] = [0xB7CBE4, 0xDFD392, 0xEBC08E, 0xBDBFC5]
+    let dim: [u32; 4] = [0x466384, 0x767033, 0x8B5F2C, 0x5A5C62]
+    let i = guard_index(g)
+    ui.Color.from_rgb(if dark { dim[i] } else { light[i] }, 1.0)
+}
+
+pub fn guard_index(g: plat.Guard) -> u64 { match g { .Normal => 0, .Rebuild => 1, .Managed => 2, .System => 3 } }
+
+/// One hue for each of a place's biggest folders, and gray for the rest.
+pub const FOLDER_COLORS: u64 = 8
+pub fn folder_color(i: u64, dark: bool) -> ui.Color {
+    let light: [u32; 9] = [0x9CC0F0, 0xEFC583, 0x90D3C8, 0xD4A9EA, 0xDFD392, 0xEFAECF, 0x94D0E6, 0xA6ABF0, 0xC3C6CC]
+    let dim: [u32; 9] = [0x3B629B, 0x8D6223, 0x2C776D, 0x7B489C, 0x767033, 0x96496F, 0x2A6F8A, 0x4A51A3, 0x5D6067]
+    let k = if i > FOLDER_COLORS { FOLDER_COLORS } else { i }
+    ui.Color.from_rgb(if dark { dim[k] } else { light[k] }, 1.0)
+}
+
+pub fn font(pt: f32) -> ui.Font { ui.Font.sized(pt, ui.FACE_REGULAR) }
+pub fn medium(pt: f32) -> ui.Font { ui.Font.sized(pt, ui.FACE_MEDIUM) }
+pub fn strong(pt: f32) -> ui.Font { ui.Font.sized(pt, ui.FACE_SEMIBOLD) }
+
+pub fn kind_name(k: plat.Kind) -> str { k.label() }

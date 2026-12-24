@@ -1,0 +1,225 @@
+/// What the window shows, and the questions the rest of the app asks about it.
+namespace plat.app
+
+pub const BAR_H: f32 = 52.0
+pub const FOOT_H: f32 = 28.0
+pub const ROW_H: f32 = 24.0
+pub const INFO_W: f32 = 236.0
+pub const LEGEND_H: f32 = 26.0
+/// Room above the sidebar's rows for the window's own buttons.
+pub const SIDE_TOP: f32 = 52.0
+
+@derive(Copy, Eq, Show)
+pub enum ColorBy { Kind, Folder, Age, Guard }
+
+@derive(Copy, Eq, Show)
+pub enum Page { Start, Map, Storage }
+
+/// A line in the sidebar.
+@derive(Copy)
+pub enum Row {
+    Head { text: u8 }
+    Home
+    Volume { ix: u32 }
+    Snapshots
+    Item { node: bdu.NodeId, depth: u16, open: bool, folder: bool }
+}
+
+/// A place in the map, by path, so that it means the same after a new scan.
+pub struct Spot { pub path: std.bytes.Bytes, pub skip: u32 }
+
+/// Where the main scan has got to.
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    /// Nothing is scanned.
+    Empty
+    /// The first scan of this place; the map grows as it runs.
+    Filling
+    /// The tree shown is from last time and is being checked or scanned again.
+    Refreshing
+    Ready
+    /// The scan was stopped, so the sizes are only part of the story.
+    Partial
+}
+
+/// Work for the second scanner, which looks at single folders while the first may be busy.
+pub enum Task {
+    /// Read folders again, and what is new in them.
+    Relist { dirs: Vec<std.bytes.Bytes> }
+    /// Scan a folder from scratch.
+    Rescan { path: std.bytes.Bytes }
+    /// Look at a folder's contents before it goes to the Trash.
+    Check { path: std.bytes.Bytes, want: plat.mac.Identity }
+}
+
+/// Something the user is being asked about.
+pub enum Ask {
+    Nothing
+    Trash { path: std.bytes.Bytes, want: plat.mac.Identity }
+    FullAccess
+    Forget
+}
+
+pub struct Trashed { pub was: std.bytes.Bytes, pub now: std.bytes.Bytes }
+
+pub struct State {
+    /// Work for the two scanners and what came back, moved across by the window's loop.
+    pub to_scan: Vec<plat.Job> = []
+    pub to_look: Vec<plat.Job> = []
+    pub scanned: Vec<plat.Found> = []
+    pub looked: Vec<plat.Found> = []
+    pub wake_fd: i32
+    /// There is a real window: false in tests and pictures.
+    pub live: bool
+    pub home: str
+    pub support: str
+    pub zone: i64 = 0
+    pub now: i64 = 0
+
+    pub win: ui.WindowInfo = ui.WindowInfo { w: 1180.0, h: 760.0, scale: 2.0, focused: true }
+    pub look: Look
+    pub system: plat.mac.Look
+    pub page: Page = .Start
+    pub side_w: f32 = 250.0
+    pub side_on: bool = true
+    pub info_on: bool = false
+    pub legend_on: bool = false
+    pub color_by: ColorBy = .Kind
+
+    pub volumes: Vec<plat.mac.Volume> = []
+    pub g: plat.Growing
+    /// The tree being scanned while an older one is still shown.
+    pub fresh: Option<plat.Growing> = .None
+    pub phase: Phase = .Empty
+    pub root: std.bytes.Bytes
+    /// The whole startup disk, crossing into the volumes macOS keeps parts of itself on.
+    pub cross: bool = false
+    /// Mounts the scan stays out of.
+    pub skips: Vec<str> = []
+    pub gen: u32 = 0
+    pub stamp: plat.Stamp
+    /// When the running scan began, in the change journal.
+    pub begun: plat.Stamp
+    pub started_ns: u64 = 0
+    pub took_ms: u64 = 0
+    /// Moves on every change to the tree.
+    pub tree_rev: u64 = 1
+    pub arranged_ns: u64 = 0
+
+    pub side_gen: u32 = 0
+    pub tasks: Vec<Task> = []
+    pub task: Option<Task> = .None
+    pub side_tree: Option<plat.Growing> = .None
+    /// Folders found by a relist that still need scanning.
+    pub news: Vec<std.bytes.Bytes> = []
+    pub changed: Map<Vec<u8>, bool>
+    pub missed: bool = false
+    pub moved_ns: u64 = 0
+    /// Paths that went to the Trash while a new scan was running, which may have seen them.
+    pub gone: Vec<std.bytes.Bytes> = []
+
+    pub place: plat.Place = plat.Place { node: bdu.ROOT_ID }
+    pub back: Vec<Spot> = []
+    pub ahead: Vec<Spot> = []
+    /// What is selected: a file or folder, or with `skip` a folder's smaller items.
+    pub sel: Option<plat.Place> = .None
+    /// Where the selected item is really looked after, and what going there is called.
+    pub manager: Option<(str, str)> = .None
+    pub hover: Option<u32> = .None
+    /// Where the pointer went down on something that can be dragged.
+    pub held: Option<(f32, f32)> = .None
+    pub map: Treemap
+
+    pub open: Map<u32, bool>
+    pub rows: Vec<Row> = []
+    pub scroll: f32 = 0.0
+
+    pub query: plat.Query
+    pub finding: bool = false
+    /// The map has the keyboard, once it has been shown.
+    pub map_keys: bool = false
+    pub matches: Option<plat.Matches> = .None
+    pub isolate: bool = false
+
+    pub ask: Ask = .Nothing
+    pub ask_id: u64 = 0
+    pub trashed: Vec<Trashed> = []
+    pub notice: str = ""
+
+    pub disk: u64 = 0
+    /// Each with the volume it belongs to.
+    pub snapshots: Vec<(str, plat.mac.Snapshot)> = []
+    pub snapshots_known: Option<bool> = .None
+    pub snap_open: Option<u32> = .None
+    pub shared: Vec<plat.mac.Used> = []
+    pub shared_size: u64 = 0
+    pub shared_free: u64 = 0
+    /// How far the pinch in progress has gone.
+    pub pinch: f32 = 0.0
+
+    pub saver: Option<plat.Saver> = .None
+    pub saving: std.bytes.Bytes
+    pub saved_rev: u64 = 0
+    pub keep_index: bool = true
+}
+
+/// The parts of the window, in points.
+@derive(Copy)
+pub struct Areas { pub side: f32, pub map: ui.Rect, pub info: f32 }
+
+pub fn State.areas(s: State) -> Areas {
+    let side = if s.side_on { s.side_w } else { 0.0 }
+    let info = if s.info_on && s.page is .Map { INFO_W } else { 0.0 }
+    let low = FOOT_H + if s.legend_on && s.page is .Map { LEGEND_H } else { 0.0 }
+    let w = s.win.w - side - info
+    let h = s.win.h - BAR_H - low
+    Areas { side, info, map: ui.Rect { x: side, y: BAR_H, w: if w > 0.0 { w } else { 0.0 }, h: if h > 0.0 { h } else { 0.0 } } }
+}
+
+pub fn State.path_of(s: State, id: bdu.NodeId) -> std.bytes.Bytes { plat.path_bytes(s.g.tree, id) }
+
+pub fn name_of(t: bdu.Tree, id: bdu.NodeId) -> str { std.text.from_utf8_lossy(plat.name_bytes(t, id)) }
+
+/// The name people know a node by: the root of a volume goes by the volume's name.
+pub fn State.title_of(s: State, id: bdu.NodeId) -> str {
+    if id != bdu.ROOT_ID { return name_of(s.g.tree, id) }
+    let root = text_of(s.root)
+    for v in s.volumes { if v.path == root { return v.name.clone() } }
+    last_part(root)
+}
+
+pub fn text_of(b: std.bytes.Bytes) -> str { std.text.from_utf8_lossy(b.view_of()) }
+
+pub fn last_part(path: str) -> str {
+    let out = path.clone()
+    for part in path.split("/") { if part != "" { out = part.clone() } }
+    out
+}
+
+pub fn is_folder(t: bdu.Tree, id: bdu.NodeId) -> bool { t.nodes[plat.at(id)].flags.kind() is .Dir }
+
+/// A folder that opens like a file.
+pub fn is_package(t: bdu.Tree, id: bdu.NodeId) -> bool { is_folder(t, id) && plat.is_package(plat.extension(plat.name_bytes(t, id))) }
+
+/// The one file or folder selected.
+pub fn State.picked(s: State) -> Option<bdu.NodeId> {
+    match s.sel { .Some(p) => if p.skip == 0 && plat.is_live(s.g.tree.nodes[plat.at(p.node)]) { .Some(p.node) } else { .None }, .None => .None }
+}
+
+pub fn State.scanning(s: State) -> bool { s.phase is .Filling || (s.phase is .Refreshing && s.fresh is .Some(_)) }
+
+/// Why an item may not go to the Trash, or nothing when it may.
+pub fn State.trash_refusal(s: State, id: bdu.NodeId) -> str {
+    if s.phase is .Filling { return "Available when the scan finishes." }
+    if id == bdu.ROOT_ID { return "This is the folder being shown." }
+    let path = s.path_of(id)
+    let note = plat.look_up(path.view_of(), s.home)
+    if note.guard == .System { return "Protected. macOS needs it where it is." }
+    if is_folder(s.g.tree, id) && plat.look_inside(s.g.tree, id, s.home).guard == .System { return "Protected. It holds something macOS needs." }
+    ""
+}
+
+/// The sizes a folder's parts are compared against.
+pub fn State.shown_bytes(s: State) -> u64 { s.map.lay.total }
+
+pub fn State.touch(mut s: State) { s.tree_rev += 1 }

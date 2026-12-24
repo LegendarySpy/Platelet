@@ -1,0 +1,84 @@
+/// Draws the window into a PNG with no window on screen, for looking at the design and for the
+/// README: `picture OUT.png FOLDER WIDTH HEIGHT [option...]`.
+namespace plat.app.picture
+
+fn has(args: Vec<str>, name: str) -> bool { args.contains(name) }
+
+fn after(args: Vec<str>, name: str) -> str {
+    for i in 0..args.len() { if args[i] == name && i + 1 < args.len() { return args[i + 1].clone() } }
+    ""
+}
+
+fn size(t: str) -> f32 { (try { std.text.parse_u64(t)? } catch { _ => 800 }).to_f32() }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, ui.WindowHost, plat.mac.Native } {
+        let args = std.os.args()
+        if args.len() < 4 { std.sys.Stdio.eprintln("usage: picture OUT.png FOLDER WIDTH HEIGHT [option...]"); return 2 }
+        let (_, writer) = plat.mac.open_pipe()
+        let home = if has(args, "home") { after(args, "home") } else { std.sys.Env.var("HOME") ?? "/" }
+        let s = plat.app.fresh_state(false, home, "/nonexistent", -1)
+        s.keep_index = false
+        s.win = ui.WindowInfo { w: size(args[2]), h: size(args[3]), scale: 2.0, focused: true }
+        s.system.dark = has(args, "dark")
+        s.look = plat.app.Look.of(s.system.dark, has(args, "contrast"))
+        s.look.side = s.look.bar
+        s.side_on = !has(args, "noside")
+        s.info_on = has(args, "info")
+        s.legend_on = has(args, "legend")
+        s.color_by = if has(args, "folder") { .Folder } else if has(args, "age") { .Age } else if has(args, "guard") { .Guard } else { .Kind }
+        let a = plat.app.Lane.new()
+        let b = plat.app.Lane.new()
+        scope {
+            let one = fork { plat.run_scanner(a.jobs, a.found, a.newest, writer) }
+            let two = fork { plat.run_scanner(b.jobs, b.found, b.newest, writer) }
+            shoot(mut s, a, b, args)
+            a.finish()
+            b.finish()
+            std.tasks.Task.join_ok(move one)
+            std.tasks.Task.join_ok(move two)
+        }
+        a.close()
+        b.close()
+        0
+    }
+}
+
+fn shoot(mut s: plat.app.State, a: plat.app.Lane, b: plat.app.Lane, args: Vec<str>) needs { ui.WindowHost, plat.mac.Native, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let r = ui.app.Runner.open_headless<ui.app.Main, plat.app.Msg>()
+    defer r.close()
+    if !has(args, "start") {
+        plat.app.show_root(mut s, plat.app.bytes_of(args[1]))
+        a.give(s.gen, mut s.to_scan)
+        let stop_at: u64 = if has(args, "early") { 1 } else { 100_000 }
+        let n: u64 = 0
+        while s.phase is .Filling && n < stop_at {
+            std.sys.Clock.sleep(std.time.millis(if stop_at == 1 { 260 } else { 10 }))
+            a.take(mut s.scanned)
+            let _ = plat.app.take_found(mut s)
+            n += 1
+        }
+    }
+    let sel = after(args, "select")
+    if sel != "" { if plat.find(s.g.tree, sel) is .Some(node) { plat.app.select(mut s, .Some(plat.Place { node })) } }
+    let into = after(args, "into")
+    if into != "" { if plat.find(s.g.tree, into) is .Some(node) { plat.app.go(mut s, plat.Place { node }, true); s.map.before = [] } }
+    let text = after(args, "find")
+    if text != "" { s.query.text = text; plat.app.find(mut s); s.isolate = has(args, "only") }
+    if has(args, "disk") { s.page = .Map; plat.app.show_disk(mut s) }
+    plat.app.list_rows(mut s)
+    plat.app.arrange(mut s)
+    let settled: u64 = 0
+    for _ in 0..80u64 {
+        if has(args, "disk") { while plat.mac.next() is .Some(e) { plat.app.happened(mut s, move e, mut ui.Cmds.new<plat.app.Msg>()) } }
+        if !r.next(mut s, plat.app.shell, |_w, s, mut v| plat.app.draw(s, mut v), |mut s, move m, mut c| plat.app.turn_over(mut s, a, b, move m, mut c)) { break }
+        let waiting = has(args, "disk") && (s.snapshots_known is .None || s.shared.is_empty())
+        if !waiting { settled += 1 }
+        if settled > 6 { break }
+        std.sys.Clock.sleep(std.time.millis(if waiting { 100 } else { 10 }))
+        r.wake_now()
+        r.invalidate_all()
+    }
+    let ok = r.with_window(ui.app.MAIN) { mut w => let _ = w.screenshot(args[0]) }
+    std.sys.Stdio.eprintln(if ok { "wrote ${args[0]}" } else { "no window" })
+}

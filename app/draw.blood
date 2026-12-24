@@ -1,0 +1,363 @@
+/// The window.
+namespace plat.app
+
+pub fn map_id() -> ui.Id { ui.key("window").child("main").child("body").child("map") }
+pub fn field_id() -> ui.Id { ui.key("window").child("main").child("bar").child("search").child("field") }
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let a = s.areas()
+    v.row("window", ui.Box { h: .Fill, style: v.style(ui.Style { color: .Some(s.look.text), font: font(12.0) }) }) { mut v =>
+        if a.side > 0.0 {
+            sidebar(s, mut v)
+        }
+        v.col("main", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(s.look.back) }) }) { mut v =>
+            toolbar(s, mut v)
+            match s.page {
+                .Start => start(s, mut v)
+                .Storage => storage(s, mut v)
+                .Map => {
+                    v.row("body", ui.Box { h: .Fixed(a.map.h) }) { mut v =>
+                        treemap(s, a.map, mut v)
+                        if a.info > 0.0 { details(s, mut v) }
+                    }
+                    if s.legend_on { legend(s, mut v) }
+                }
+            }
+            foot(s, mut v)
+        }
+    }
+    v.key(.Escape, ui.Mods {}, .Escape)
+    v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .Do(.Find))
+}
+
+/// A toolbar button that is only a symbol until the pointer is over it.
+fn tool(s: State, mut v: ui.View<Msg>, key: str, symbol: str, label: str, on: bool, a: Act) {
+    let can = s.can(a)
+    let ink = if !can { s.look.third.scale_alpha(0.7) } else if on { s.look.accent } else { s.look.text }
+    let style = v.style(ui.Style { radius: 6.0, hover_bg: if can { .Some(s.look.hover) } else { .None }, pressed_bg: if can { .Some(s.look.press) } else { .None } })
+    v.row(key, ui.Box { w: .Fixed(30.0), h: .Fixed(28.0), align: .Center, justify: .Center, style }) { mut v =>
+        if can { v.on_click(.Do(a)) }
+        v.system_symbol(label, symbol, 18.0, 14.0, ui.FACE_REGULAR, .Color { color: ink })
+    }
+    v.describe(if can { 0 } else { ui.DISABLED }, "")
+}
+
+/// A button that opens a menu under itself.
+fn popup(s: State, mut v: ui.View<Msg>, key: str, symbol: str, label: str, on: bool, view: bool) {
+    if !(s.page is .Map) { return }
+    let style = v.style(ui.Style { radius: 6.0, hover_bg: .Some(s.look.hover), pressed_bg: .Some(s.look.press) })
+    v.row(key, ui.Box { w: .Fixed(30.0), h: .Fixed(28.0), align: .Center, justify: .Center, style }) { mut v =>
+        v.system_symbol(label, symbol, 18.0, 14.0, ui.FACE_REGULAR, .Color { color: if on { s.look.accent } else { s.look.text } })
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { .. } => .Send(.Popup { view, x: e.rect.x, y: e.rect.y + e.rect.h + 4.0 })
+            _ => .Pass
+        }
+    }
+}
+
+fn toolbar(s: State, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(s.look.bar) })
+    let left: f32 = if s.side_on { 10.0 } else { 86.0 }
+    v.row("bar", ui.Box { h: .Fixed(BAR_H), align: .Center, gap: 2.0, pad: ui.Insets { left, top: 0.0, right: 12.0, bottom: 0.0 }, style: bar }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: BAR_H - 1.0, w: 10_000.0, h: 1.0 }, fill: s.look.line })
+        if !s.side_on { tool(s, mut v, "side", "sidebar.left", "Show Sidebar", false, .ShowSide) }
+        tool(s, mut v, "back", "chevron.left", "Back", false, .Back)
+        tool(s, mut v, "forward", "chevron.right", "Forward", false, .Forward)
+        tool(s, mut v, "up", "arrow.up", "Enclosing Folder", false, .Up)
+        v.spacer("gap", .Fixed(6.0), .Fixed(1.0))
+        crumbs(s, mut v)
+        if s.phase is .Empty { () } else if s.scanning() { tool(s, mut v, "stop", "xmark", "Stop Scan", false, .Stop) } else { tool(s, mut v, "again", "arrow.clockwise", "Scan Again", false, .Rescan) }
+        popup(s, mut v, "view", "paintpalette", "View Options", false, true)
+        if s.page is .Map { tool(s, mut v, "info", "info.circle", "Details", s.info_on, .ShowInfo) }
+        v.spacer("gap2", .Fixed(4.0), .Fixed(1.0))
+        if s.page is .Map { search_field(s, mut v) }
+    }
+}
+
+/// The way from the top to the folder shown. Folders in the middle go first when there is no room.
+fn crumbs(s: State, mut v: ui.View<Msg>) {
+    let a = s.areas()
+    let room = s.win.w - a.side - (if s.side_on { 10.0 } else { 118.0 }) - 12.0 - 98.0 - 96.0 - 210.0
+    v.row("crumbs", ui.Box { h: .Fixed(28.0), align: .Center, gap: 1.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        match s.page {
+            .Start => { v.text("title", "Plat", v.style(ui.Style { font: strong(13.0) })); return }
+            .Storage => { v.text("title", "Storage and Snapshots", v.style(ui.Style { font: strong(13.0) })); return }
+            .Map => ()
+        }
+        let chain: Vec<bdu.NodeId> = []
+        let cur = s.place.node
+        loop {
+            chain.push(cur)
+            if cur == bdu.ROOT_ID { break }
+            cur = s.g.tree.nodes[plat.at(cur)].parent
+        }
+        chain.reverse()
+        let names: Vec<str> = [s.title_of(id) for id in chain]
+        if s.place.skip > 0 { names.push("Smaller Items") }
+        let total: f32 = 0.0
+        for n in names { total += width(n, 13.0, true) + 26.0 }
+        // Drop from the second on until the rest fits.
+        let from: u64 = 1
+        while from + 1 < names.len() && total > room { total -= width(names[from], 13.0, true) + 26.0; from += 1 }
+        for i in 0..names.len() {
+            if i > 0 && i < from { continue }
+            if i > 0 { v.system_symbol("sep$i", if i == from && from > 1 { "ellipsis" } else { "chevron.compact.right" }, 10.0, 11.0, ui.FACE_REGULAR, .Color { color: s.look.third }) }
+            let last = i + 1 == names.len()
+            let text = shorten(names[i], 13.0, true, if last { room - total + width(names[i], 13.0, true) + 20.0 } else { 220.0 })
+            let style = v.style(ui.Style { pad: ui.Insets.xy(6.0, 4.0), radius: 5.0, hover_bg: if last { .None } else { .Some(s.look.hover) } })
+            v.row_ix(i, ui.Box { w: .Hug, style }) { mut v =>
+                if !last { v.on_click(.Goto { node: chain[i] }) }
+                v.text("name", text, v.style(ui.Style { font: if last { strong(13.0) } else { font(13.0) }, color: .Some(if last { s.look.text } else { s.look.second }) }))
+            }
+        }
+    }
+}
+
+fn search_field(s: State, mut v: ui.View<Msg>) {
+    let on = s.finding || !s.query.is_empty()
+    let box_style = v.style(ui.Style {
+        radius: 7.0, bg: .Some(if s.look.dark { ui.Color.from_rgb(0x313134, 1.0) } else { ui.Color.from_rgb(0xEEEEF0, 1.0) })
+        border_w: 1.0, border: .Some(if s.finding { s.look.accent.with_alpha(0.7) } else { s.look.line })
+    })
+    v.row("search", ui.Box { w: .Fixed(200.0), h: .Fixed(28.0), align: .Center, gap: 4.0, pad: ui.Insets { left: 7.0, top: 0.0, right: 2.0, bottom: 0.0 }, style: box_style }) { mut v =>
+        v.system_symbol("glass", "magnifyingglass", 14.0, 12.0, ui.FACE_REGULAR, .Color { color: s.look.second })
+        v.field("field", "Search", s.query.text, ui.FieldSpec { h: .Fixed(26.0), font: .Some(font(12.0)), style: v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(if s.query.text == "" { s.look.second } else { s.look.text }) }) }, |move t| .Search(t))
+        if on { icon_button(s, mut v, "clear", "xmark.circle.fill", "Clear Search", .Escape) }
+        popup(s, mut v, "filter", if s.query.has_filters() { "line.3.horizontal.decrease.circle.fill" } else { "line.3.horizontal.decrease.circle" }, "Filters", s.query.has_filters(), false)
+    }
+}
+
+fn icon_button(s: State, mut v: ui.View<Msg>, key: str, symbol: str, label: str, move msg: Msg) {
+    v.row(key, ui.Box { w: .Fixed(18.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 4.0, hover_bg: .Some(s.look.hover) }) }) { mut v =>
+        v.on_click(move msg)
+        v.system_symbol(label, symbol, 14.0, 12.0, ui.FACE_REGULAR, .Color { color: s.look.second })
+    }
+}
+
+// The map
+
+fn treemap(s: State, area: ui.Rect, mut v: ui.View<Msg>) {
+    let moving = v.spring("zoom", s.map.zoom.to_f32(), ui.motion.SNAP)
+    let t = 1.0 - (s.map.zoom.to_f32() - moving)
+    let zooming = t < 0.995 && t >= 0.0 && s.map.before.len() > 0
+    v.stack("map", ui.Box { w: .Fixed(area.w), h: .Fixed(area.h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        if zooming {
+            // The place being entered grows out of its cell, or the one being left shrinks into it.
+            let k = if s.map.inward { t } else { 1.0 - t }
+            let f = s.map.from
+            let r = ui.Rect { x: f.x * (1.0 - k), y: f.y * (1.0 - k), w: f.w + (area.w - f.w) * k, h: f.h + (area.h - f.h) * k }
+            v.stack("under", ui.Box.fill()) { mut v => v.tris(if s.map.inward { s.map.before } else { s.map.tris }) }
+            v.stack("over", ui.Box.fill()) { mut v =>
+                let _ = v.paint_rect(ui.PaintRect { at: r, fill: s.look.back })
+                v.tris(scaled(if s.map.inward { s.map.tris } else { s.map.before }, area, r))
+            }
+        } else {
+            v.col_rev("cells", s.map.rev, ui.Box.fill()) { mut v =>
+                v.tris(s.map.tris)
+            }
+            v.stack("pointed", ui.Box.fill()) { mut v => pointed(s, mut v) }
+            v.col_rev("labels", s.map.rev, ui.Box.fill()) { mut v =>
+                for l in s.map.labels { let _ = v.paint_text(l.text, ui.PaintText { at: l.at, color: l.color, font: l.font }) }
+            }
+            v.stack("marks", ui.Box.fill()) { mut v => marks(s, mut v) }
+        }
+        if s.map.lay.cells.is_empty() { empty_note(s, mut v) }
+    }
+    v.describe(ui.READ_ONLY, spoken(s))
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button, clicks } => if button is .Left { .Send(.PressMap { cell: hit(s, e.x, e.y), clicks, x: e.x, y: e.y }) } else { .Pass }
+            .Move => if pulled(s, e.x, e.y) { .Send(.DragItem) } else { let h = hit(s, e.x, e.y); if h == s.hover { .Take } else { .Send(.Hover(h)) } }
+            .Up { .. } | .Cancel => .Send(.LetGo)
+            .Leave => if s.hover is .None { .Take } else { .Send(.Hover(.None)) }
+            .Key { key, .. } => match key { .Tab | .Escape => .Pass, _ => .Send(.Key { key, mods: e.mods }) }
+            _ => .Pass
+        }
+    }
+}
+
+/// Whether the pointer has moved far enough from where it went down to be a drag.
+fn pulled(s: State, x: f32, y: f32) -> bool {
+    match s.held { .Some((hx, hy)) => (x - hx) * (x - hx) + (y - hy) * (y - hy) > 16.0, .None => false }
+}
+
+fn hit(s: State, x: f32, y: f32) -> Option<u32> { match s.map.lay.hit(x, y) { .Some(i) => .Some(i.to_u32()), .None => .None } }
+
+/// The map's triangles moved from filling `from` to filling `to`.
+fn scaled(tris: Vec<ui.engine.TriInst>, from: ui.Rect, to: ui.Rect) -> Vec<ui.engine.TriInst> {
+    let kx = to.w / from.w
+    let ky = to.h / from.h
+    let out: Vec<ui.engine.TriInst> = Vec.with_capacity(tris.len())
+    let by = std.simd.f32x2.from_array([kx, ky])
+    let at = std.simd.f32x2.from_array([to.x, to.y])
+    for t in tris { out.push(ui.engine.TriInst { a: t.a * by + at, b: t.b * by + at, c: t.c * by + at, ..t }) }
+    out
+}
+
+/// What a screen reader says of the map.
+fn spoken(s: State) -> str {
+    match s.picked() {
+        .Some(id) => "${s.title_of(id)}, ${plat.size_text(s.g.tree.nodes[plat.at(id)].dsize)}"
+        .None => "${s.title_of(s.place.node)}, ${plat.size_text(s.shown_bytes())}"
+    }
+}
+
+/// The highlight under the pointer, below the labels so they stay readable.
+fn pointed(s: State, mut v: ui.View<Msg>) {
+    let .Some(i) = s.hover else { return }
+    if i.to_u64() >= s.map.lay.cells.len() { return }
+    let r = cell_rect(s.map.lay.cells[i.to_u64()], s.win.scale)
+    let _ = v.paint_rect(ui.PaintRect { at: r, fill: ui.Color.from_rgb(0xFFFFFF, if s.look.dark { 0.10 } else { 0.28 }), border_w: 1.0, border_color: s.look.ink.with_alpha(0.45) })
+}
+
+/// The outline of what is selected.
+fn marks(s: State, mut v: ui.View<Msg>) {
+    let scale = s.win.scale
+    let .Some(p) = s.sel else { return }
+    let found: Option<u64> = .None
+    for i in 0..s.map.lay.cells.len() { let c = s.map.lay.cells[i]; if c.node == p.node && c.skip == p.skip { found = .Some(i); break } }
+    if found is .None && plat.is_inside(s.g.tree, p.node, s.place.node) && p.node != s.place.node { found = s.map.lay.cell_of(s.g.tree, p.node) }
+    let .Some(i) = found else { return }
+    let r = cell_rect(s.map.lay.cells[i], scale)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: r.x - 1.0, y: r.y - 1.0, w: r.w + 2.0, h: r.h + 2.0 }, fill: ui.Color.clear(), border_w: 2.5, border_color: s.look.accent })
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: r.x + 1.5, y: r.y + 1.5, w: r.w - 3.0, h: r.h - 3.0 }, fill: ui.Color.clear(), border_w: 1.0, border_color: s.look.back.with_alpha(0.9) })
+}
+
+fn empty_note(s: State, mut v: ui.View<Msg>) {
+    let text = if s.scanning() { "Scanning\u{2026}" } else if s.isolate { "No Matches" } else { "Empty Folder" }
+    v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.text("text", text, v.style(ui.Style { font: font(13.0), color: .Some(s.look.second) }))
+    }
+}
+
+fn legend(s: State, mut v: ui.View<Msg>) {
+    let style = v.style(ui.Style { bg: .Some(s.look.bar) })
+    v.row("legend", ui.Box { h: .Fixed(LEGEND_H), align: .Center, gap: 14.0, pad: ui.Insets.xy(12.0, 0.0), style }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: 10_000.0, h: 1.0 }, fill: s.look.line })
+        match s.color_by {
+            .Kind => for i in 0..plat.KINDS.len() { swatch(s, mut v, i, kind_color(plat.KINDS[i], s.look.dark), plat.KINDS[i].label()) }
+            .Age => for i in 0..AGES.len() { swatch(s, mut v, i, age_color(i, s.look.dark), AGES[i]) }
+            .Guard => {
+                let all: [plat.Guard; 4] = [.Normal, .Rebuild, .Managed, .System]
+                for i in 0..4u64 { swatch(s, mut v, i, guard_color(all[i], s.look.dark), GUARDS[i]) }
+            }
+            .Folder => {
+                let (big, _) = plat.biggest(s.g.tree, .None, s.place.node, 1)
+                let n: u64 = 0
+                for (_, id) in big { if n < FOLDER_COLORS && is_folder(s.g.tree, id) { swatch(s, mut v, n, folder_color(n, s.look.dark), shorten(s.title_of(id), 11.0, false, 110.0)); n += 1 } }
+                swatch(s, mut v, FOLDER_COLORS, folder_color(FOLDER_COLORS, s.look.dark), "Everything Else")
+            }
+        }
+    }
+}
+
+fn swatch(s: State, mut v: ui.View<Msg>, i: u64, c: ui.Color, text: str) {
+    v.row_ix(i, ui.Box { w: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+        v.rect("color", ui.Box { w: .Fixed(9.0), h: .Fixed(9.0), style: v.style(ui.Style { bg: .Some(c), radius: 2.0 }) })
+        v.text("text", text, v.style(ui.Style { font: font(11.0), color: .Some(s.look.second) }))
+    }
+}
+
+/// One line about whatever is pointed at or selected, or how the scan is going.
+fn foot(s: State, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(s.look.bar) })
+    let quiet = v.style(ui.Style { font: font(11.0), color: .Some(s.look.second) })
+    let plain = v.style(ui.Style { font: font(11.0), color: .Some(s.look.text) })
+    v.row("foot", ui.Box { h: .Fixed(FOOT_H), align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 0.0), style: bar }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: 10_000.0, h: 1.0 }, fill: s.look.line })
+        let room = s.win.w - s.areas().side - 24.0
+        if s.page is .Map {
+            let pointed: Option<plat.Place> = match s.hover {
+                .Some(i) => if i.to_u64() < s.map.lay.cells.len() { let c = s.map.lay.cells[i.to_u64()]; .Some(plat.Place { node: c.node, skip: c.skip }) } else { .None }
+                .None => s.sel
+            }
+            if s.notice != "" && s.hover is .None { v.text("notice", s.notice, plain) }
+            else if pointed is .Some(p) { about(s, mut v, p, room - 250.0) }
+            else if s.matches is .Some(m) {
+                v.text("found", "${plat.count_text(m.count)} ${if m.count == 1 { "match" } else { "matches" }}, ${plat.size_text(m.bytes)}", plain)
+                link(s, mut v, "only", if s.isolate { "Show Everything" } else { "Show Only Matches" }, .Do(.Isolate))
+            } else {
+                v.text("all", "${plat.size_text(s.shown_bytes())} in ${plat.items_text(plat.items_in(s.g.tree, s.place.node))}", quiet)
+            }
+        }
+        v.space()
+        state_text(s, mut v, quiet)
+    }
+}
+
+fn link(s: State, mut v: ui.View<Msg>, key: str, text: str, move msg: Msg) {
+    v.row(key, ui.Box { w: .Hug, style: v.style(ui.Style { hover_opacity: .Some(0.7) }) }) { mut v =>
+        v.on_click(move msg)
+        v.text("text", text, v.style(ui.Style { font: font(11.0), color: .Some(s.look.accent) }))
+    }
+}
+
+/// Where an item is, how big, and how much of the folder shown that is.
+fn about(s: State, mut v: ui.View<Msg>, p: plat.Place, room: f32) {
+    let plain = v.style(ui.Style { font: font(11.0), color: .Some(s.look.text) })
+    let quiet = v.style(ui.Style { font: font(11.0), color: .Some(s.look.second) })
+    let t = s.g.tree
+    if p.skip > 0 {
+        for c in s.map.lay.cells { if c.node == p.node && c.skip == p.skip {
+            v.text("path", "${plat.items_text(c.count.to_u64())} too small to show in \u{201C}${s.title_of(c.node)}\u{201D}", plain)
+            v.text("size", plat.size_text(c.bytes), plain)
+            v.text("share", plat.share_text(c.bytes, s.shown_bytes()), quiet)
+            return
+        } }
+        return
+    }
+    let bytes = t.nodes[plat.at(p.node)].dsize
+    let rule = plat.look_up(s.path_of(p.node).view_of(), s.home)
+    if rule.guard == .System { v.system_symbol("lock", "lock.fill", 11.0, 9.0, ui.FACE_REGULAR, .Color { color: s.look.second }) }
+    v.text("path", tail(home_short(s, text_of(s.path_of(p.node))), room), plain)
+    v.text("size", plat.size_text(bytes), plain)
+    v.text("share", plat.share_text(bytes, s.shown_bytes()), quiet)
+}
+
+fn home_short(s: State, path: str) -> str {
+    if path.starts_with("${s.home}/") { "~${path[s.home.len()..]}" } else { path.clone() }
+}
+
+/// A path cut at the front, whose end matters more.
+fn tail(path: str, room: f32) -> str {
+    if width(path, 11.0, false) <= room { return path.clone() }
+    let parts: Vec<str> = [p.clone() for p in path.split("/")]
+    let from: u64 = 1
+    loop {
+        let out = "\u{2026}"
+        for i in from..parts.len() { out.push("/"); out.push(parts[i]) }
+        if width(out, 11.0, false) <= room || from + 1 >= parts.len() { return shorten(out, 11.0, false, room) }
+        from += 1
+    }
+}
+
+fn state_text(s: State, mut v: ui.View<Msg>, quiet: ui.StyleId) {
+    if s.page is .Storage || s.phase is .Empty { return }
+    let going: Option<(u64, u64)> = match s.fresh { .Some(f) => .Some((f.tree.nodes.len(), f.tree.nodes[0].dsize)), .None => if s.phase is .Filling { .Some((s.g.tree.nodes.len(), s.g.tree.nodes[0].dsize)) } else { .None } }
+    if going is .Some((n, bytes)) {
+        v.text("state", "${if s.phase is .Filling { "Scanning" } else { "Updating" }}: ${plat.count_text(n)} items, ${plat.size_text(bytes)}", quiet)
+        let part = progress(s, bytes)
+        if part > 0.0 {
+            v.stack("track", ui.Box { w: .Fixed(80.0), h: .Fixed(4.0), style: v.style(ui.Style { radius: 2.0, bg: .Some(s.look.press), clip_children: true }) }) { mut v =>
+                v.rect("done", ui.Box { w: .Fixed(80.0 * part), h: .Fill, style: v.style(ui.Style { bg: .Some(s.look.accent), radius: 2.0 }) })
+            }
+        }
+        link(s, mut v, "cancel", "Stop", .Do(.Stop))
+        return
+    }
+    if s.phase is .Refreshing { v.text("state", "From last time. Checking for changes\u{2026}", quiet); return }
+    if s.phase is .Partial { v.text("state", "Stopped early, so sizes are incomplete", quiet); link(s, mut v, "again", "Scan Again", .Do(.Rescan)); return }
+    if s.g.tree.error_count > 0 { link(s, mut v, "unread", "${plat.count_text(s.g.tree.error_count)} ${if s.g.tree.error_count == 1 { "folder" } else { "folders" }} not readable", .Unread) }
+}
+
+/// How far a scan of a whole volume is, from the space its files are known to take.
+fn progress(s: State, bytes: u64) -> f32 {
+    let root = text_of(s.root)
+    for d in s.volumes { if d.path == root && d.total > d.free {
+        let part = bytes.to_f64() / (d.total - d.free).to_f64()
+        return (if part > 1.0 { 1.0 } else { part }).to_f32()
+    } }
+    0.0
+}

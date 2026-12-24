@@ -1,0 +1,122 @@
+namespace plat.app
+
+/// Everything the window starts with, before anything is scanned.
+pub fn fresh_state(live: bool, home: str, support: str, wake_fd: i32) -> State needs { plat.mac.Native, std.sys.Clock } {
+    let system = plat.mac.look()
+    let wall = std.sys.Clock.wall()
+    State {
+        wake_fd, live, home: home.clone(), support: support.clone()
+        now: seconds(wall), zone: try { std.sys.Clock.zone_offset(wall)? } catch { _ => 0 }
+        system, look: Look.of(system.dark, system.contrast), volumes: plat.mac.volumes()
+        g: blank(), root: std.bytes.Bytes.new(), stamp: plat.Stamp {}, begun: plat.Stamp {}
+        changed: Map.new<Vec<u8>, bool>(), open: Map.new<u32, bool>(), map: Treemap.empty(), query: plat.Query {}
+        saving: std.bytes.Bytes.new()
+    }
+}
+
+fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window_with(ui.app.MAIN, "Plat", ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size { w: s.win.w, h: s.win.h }, min: .Some(ui.app.Size { w: 760.0, h: 460.0 })
+            toolbar: .Unified { sidebar_w: if s.side_on { s.side_w } else { 0.0 } }
+        }
+        theme: if s.system.dark { .Dark } else { .Light }
+        motion: if s.system.still { .Reduced } else { .Full }
+    })
+    sh.on_change { w => .Window(w) }
+    sh.on_quit(.Closed)
+    sh.fd(s.wake_fd, .Wake)
+    if s.saver is .Some(_) { sh.every("save", std.time.millis(30), .SaveMore) }
+    if !s.changed.is_empty() || s.missed { sh.every("changes", std.time.seconds(20), .Refresh) }
+}
+
+fn restore(mut s: State) needs { plat.mac.Native } {
+    s.side_on = plat.mac.setting("Sidebar") != "off"
+    s.info_on = plat.mac.setting("Details") == "on"
+    s.legend_on = plat.mac.setting("Legend") == "on"
+    s.keep_index = plat.mac.setting("RememberScans") != "off"
+    let w = (try { std.text.parse_u64(plat.mac.setting("SidebarWidth"))? } catch { _ => 250 }).to_f32()
+    if w >= 180.0 && w <= 420.0 { s.side_w = w }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, ui.WindowHost, plat.mac.Native } {
+        let (reader, writer) = plat.mac.open_pipe()
+        let home = std.sys.Env.var("HOME") ?? "/"
+        let support = "$home/Library/Application Support/Plat"
+        try { std.sys.Fs.make_dir_all(support)?; std.sys.Fs.create_dir_mode("$support/Index", 0o700)? } catch { _ => () }
+        let s = fresh_state(true, home, "$support/Index", reader)
+        restore(mut s)
+        let a = Lane.new()
+        let b = Lane.new()
+        scope {
+            let one = fork { plat.run_scanner(a.jobs, a.found, a.newest, writer) }
+            let two = fork { plat.run_scanner(b.jobs, b.found, b.newest, writer) }
+            run(mut s, a, b)
+            a.finish()
+            b.finish()
+            std.tasks.Task.join_ok(move one)
+            std.tasks.Task.join_ok(move two)
+        }
+        a.close()
+        b.close()
+        0
+    }
+}
+
+/// A scanner's two channels, and the number of the job it should be on.
+pub struct Lane { pub jobs: std.sync.Channel<plat.Job>, pub found: std.sync.Channel<plat.Found>, pub newest: std.sync.Atomic<u32> }
+
+pub fn Lane.new() -> Lane { Lane { jobs: std.sync.Channel.new<plat.Job>(0), found: std.sync.Channel.new<plat.Found>(0), newest: std.sync.Atomic.new<u32>(0) } }
+
+pub fn Lane.finish(l: Lane) {
+    l.newest.store(0xFFFF_FFFF, std.sync.Ordering.Release)
+    let _ = l.jobs.send(plat.Job.Quit)
+}
+
+pub fn Lane.close(move l: Lane) {
+    let Lane { jobs, found, .. } = move l
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move found)
+}
+
+pub fn Lane.take(l: Lane, mut into: Vec<plat.Found>) {
+    loop { match l.found.try_recv() { .Ok(f) => into.push(move f), .Err(_) => return } }
+}
+
+/// Hands jobs over, after telling the scanner to drop whatever it is on.
+pub fn Lane.give(l: Lane, gen: u32, mut jobs: Vec<plat.Job>) {
+    l.newest.store(gen, std.sync.Ordering.Release)
+    let all = move jobs
+    jobs = []
+    for j in move all { let _ = l.jobs.send(move j) }
+}
+
+/// One message, with the scanners' news before it and their orders after it.
+pub fn turn_over(mut s: State, a: Lane, b: Lane, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { plat.mac.Native, std.sys.Fs, std.sys.Clock } {
+    if m is .Wake { a.take(mut s.scanned); b.take(mut s.looked) }
+    update(mut s, move m, mut cmds)
+    a.give(s.gen, mut s.to_scan)
+    b.give(s.side_gen, mut s.to_look)
+}
+
+fn run(mut s: State, a: Lane, b: Lane) needs { ui.WindowHost, plat.mac.Native, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let args = std.os.args()
+    let first = if args.len() > 0 && args[0].starts_with("/") { args[0].clone() } else { plat.mac.setting("LastFolder") }
+    let adopted = false
+    while r.next(mut s, shell, |_w, s, mut v| draw(s, mut v), |mut s, move m, mut c| turn_over(mut s, a, b, move m, mut c)) {
+        if adopted { continue }
+        adopted = plat.mac.adopt(menu_bar())
+        if first != "" { show_root(mut s, bytes_of(first)) }
+        a.give(s.gen, mut s.to_scan)
+        b.give(s.side_gen, mut s.to_look)
+        list_rows(mut s)
+        arrange(mut s)
+        sync_menu(s)
+        r.invalidate_all()
+    }
+}
+
+pub fn seconds(t: std.time.Timestamp) -> i64 { t.ns / 1_000_000_000 }

@@ -1,0 +1,126 @@
+/// The sidebar: places to scan, and every folder and file by size. Only the lines on screen are
+/// built, so its length does not matter.
+namespace plat.app
+
+pub fn sidebar(s: State, mut v: ui.View<Msg>) {
+    v.stack("side", ui.Box { w: .Fixed(s.side_w), h: .Fill, style: v.style(ui.Style { bg: .Some(s.look.side) }) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: s.side_w - 1.0, y: 0.0, w: 1.0, h: 10_000.0 }, fill: s.look.line })
+        v.row("top", ui.Box { h: .Fixed(SIDE_TOP), align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+            tool(s, mut v, "hide", "sidebar.left", "Hide Sidebar", false, .ShowSide)
+        }
+        v.col("rows", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: SIDE_TOP, right: 1.0, bottom: 0.0 } }) { mut v => rows(s, mut v) }
+        v.on_input { move e =>
+            match e.kind {
+                .Wheel { dy, .. } => .Send(.ScrollSide { by: dy })
+                // The buttons in a line and the edge that widens the sidebar take their own clicks.
+                .Down { button, clicks } => if !(button is .Left) || e.x > s.side_w - 5.0 || on_turn(s, e.x, e.y) { .Pass } else {
+                    match row_at(s, e.y) { .Some(ix) => .Send(.PressRow { ix, clicks, x: e.x, y: e.y }), .None => .Pass }
+                }
+                .Move => if pulled(s, e.x, e.y) { .Send(.DragItem) } else { .Pass }
+                .Up { .. } | .Cancel => if s.held is .Some(_) { .Send(.LetGo) } else { .Pass }
+                .Key { key, .. } => match key { .Tab | .Escape => .Pass, _ => .Send(.Key { key, mods: e.mods }) }
+                _ => .Pass
+            }
+        }
+        v.row("edge", ui.Box { h: .Fill, justify: .End }) { mut v =>
+            v.rect("grip", ui.Box { w: .Fixed(5.0), h: .Fill })
+            v.on_drag { e => match e.kind { .Start | .Move => .Some(.WidenSide { to: e.x + 2.0 }), _ => .None } }
+        }
+    }
+}
+
+fn row_at(s: State, y: f32) -> Option<u32> {
+    if y < SIDE_TOP { return .None }
+    let ix = ((y - SIDE_TOP + s.scroll) / ROW_H).to_u32()
+    if ix.to_u64() < s.rows.len() { .Some(ix) } else { .None }
+}
+
+fn indent(depth: u16) -> f32 { if depth < 12 { depth.to_f32() * 13.0 } else { 156.0 } }
+
+fn on_turn(s: State, x: f32, y: f32) -> bool {
+    let .Some(ix) = row_at(s, y) else { return false }
+    let .Item { depth, folder, .. } = s.rows[ix.to_u64()] else { return false }
+    let left = 8.0 + indent(depth)
+    folder && x >= left && x < left + 24.0
+}
+
+fn rows(s: State, mut v: ui.View<Msg>) {
+    let room = side_room(s)
+    let first = (s.scroll / ROW_H).to_u64()
+    let shift = s.scroll - first.to_f32() * ROW_H
+    let count = (room / ROW_H).to_u64() + 2
+    let last = if first + count < s.rows.len() { first + count } else { s.rows.len() }
+    v.stack("clip", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.col("lines", ui.Box { style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 } }) }) { mut v =>
+            for i in first..last { row(s, mut v, i, if i == first { ROW_H - shift } else { ROW_H }) }
+        }
+        let all = s.rows.len().to_f32() * ROW_H + 8.0
+        if all > room {
+            let h = room * room / all
+            let bar = if h < 28.0 { 28.0 } else { h }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: s.side_w - 9.0, y: s.scroll / (all - room) * (room - bar - 4.0) + 2.0, w: 5.0, h: bar }, fill: s.look.text.scale_alpha(0.22), radius: 2.5 })
+        }
+    }
+}
+
+const HEADS: [str; 3] = ["Locations", "Contents", "Results"]
+
+/// One line, `h` points of it when it is partly scrolled away.
+fn row(s: State, mut v: ui.View<Msg>, i: u64, h: f32) {
+    let r = s.rows[i]
+    let chosen = match r {
+        .Item { node, .. } => s.sel == .Some(plat.Place { node }) && s.page is .Map
+        .Snapshots => s.page is .Storage
+        _ => false
+    }
+    let strong_pick = chosen && s.win.focused
+    let bg: Option<ui.Color> = if chosen { .Some(if strong_pick { s.look.accent } else { s.look.picked }) } else { .None }
+    let ink = if strong_pick { s.look.on_accent } else { s.look.text }
+    let quiet = if strong_pick { s.look.on_accent.with_alpha(0.8) } else { s.look.second }
+    let style = v.style(ui.Style { bg, radius: 5.0, clip_children: h < ROW_H })
+    v.row_ix(i, ui.Box { h: .Fixed(h), align: .End, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+        v.row("line", ui.Box { h: .Fixed(ROW_H), align: .Center, gap: 5.0, style }) { mut v =>
+            match r {
+                .Head { text } => {
+                    let title = if text == 2 { match s.matches { .Some(m) => "${plat.count_text(m.count)} ${if m.count == 1 { "Match" } else { "Matches" }}", .None => "" } } else { HEADS[text.to_u64()].clone() }
+                    v.spacer("in", .Fixed(1.0), .Fixed(1.0))
+                    v.text("head", title, v.style(ui.Style { font: strong(11.0), color: .Some(s.look.second) }))
+                }
+                .Home => place_row(s, mut v, s.home, "Home", "", ink, quiet)
+                .Volume { ix } => { let d = s.volumes[ix.to_u64()]; place_row(s, mut v, d.path, d.name, "${plat.size_text(d.free)} free", ink, quiet) }
+                .Snapshots => {
+                    v.spacer("in", .Fixed(1.0), .Fixed(1.0))
+                    v.system_symbol("icon", "clock.arrow.circlepath", 16.0, 13.0, ui.FACE_REGULAR, .Color { color: ink })
+                    v.text("name", "Storage and Snapshots", v.style(ui.Style { font: font(12.0), color: .Some(ink) }))
+                }
+                .Item { node, depth, open, folder } => {
+                    let t = s.g.tree
+                    let n = t.nodes[plat.at(node)]
+                    let step = indent(depth)
+                    v.spacer("in", .Fixed(step), .Fixed(1.0))
+                    v.row("turn", ui.Box { w: .Fixed(14.0), h: .Fixed(ROW_H), align: .Center, justify: .Center }) { mut v =>
+                        if folder {
+                            v.on_click(.Turn { ix: i.to_u32() })
+                            v.system_symbol(if open { "Collapse" } else { "Expand" }, if open { "chevron.down" } else { "chevron.right" }, 10.0, 8.5, ui.FACE_SEMIBOLD, .Color { color: quiet })
+                        }
+                    }
+                    v.icon("icon", text_of(s.path_of(node)), ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { kind: .File, tint: .Native {} })
+                    let size = plat.size_text(n.dsize)
+                    let room = s.side_w - 16.0 - step - 14.0 - 16.0 - 20.0 - width(size, 11.0, false) - 12.0
+                    v.text_box("name", shorten(s.title_of(node), 12.0, false, room), .Fill, .Hug, v.style(ui.Style { font: font(12.0), color: .Some(ink) }))
+                    v.text("size", size, v.style(ui.Style { font: font(11.0), color: .Some(quiet) }))
+                    v.spacer("end", .Fixed(3.0), .Fixed(1.0))
+                }
+            }
+        }
+        v.describe(if chosen { ui.SELECTED } else { 0 }, "")
+    }
+}
+
+fn place_row(_s: State, mut v: ui.View<Msg>, path: str, name: str, more: str, ink: ui.Color, quiet: ui.Color) {
+    v.spacer("in", .Fixed(1.0), .Fixed(1.0))
+    v.icon("icon", path, ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { kind: .File, tint: .Native {} })
+    v.text_box("name", name, .Fill, .Hug, v.style(ui.Style { font: font(12.0), color: .Some(ink) }))
+    if more != "" { v.text("more", more, v.style(ui.Style { font: font(11.0), color: .Some(quiet) })) }
+    v.spacer("end", .Fixed(3.0), .Fixed(1.0))
+}

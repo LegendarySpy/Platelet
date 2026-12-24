@@ -1,0 +1,229 @@
+/// The parts beside the map: where to start, what an item is, and a disk's space and snapshots.
+namespace plat.app
+
+/// A push button.
+fn button(s: State, mut v: ui.View<Msg>, key: str, text: str, main: bool, move msg: Msg) {
+    let style = v.style(ui.Style {
+        radius: 6.0, pad: ui.Insets.xy(12.0, 0.0)
+        bg: .Some(if main { s.look.accent } else { s.look.press }), hover_opacity: .Some(0.88), pressed_opacity: .Some(0.7)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style }) { mut v =>
+        v.on_click(move msg)
+        v.text("text", text, v.style(ui.Style { font: font(12.0), color: .Some(if main { s.look.on_accent } else { s.look.text }) }))
+    }
+}
+
+pub fn start(s: State, mut v: ui.View<Msg>) {
+    v.col("start", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("disks", ui.Box { w: .Fixed(400.0), gap: 22.0 }) { mut v =>
+            for i in 0..s.volumes.len() {
+                let d = s.volumes[i]
+                let used = if d.total > d.free { d.total - d.free } else { 0 }
+                v.row_ix(i, ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                    v.icon("icon", d.path, ui.Size { w: 40.0, h: 40.0 }, ui.IconSpec { kind: .File, tint: .Native {} })
+                    v.col("text", ui.Box { gap: 5.0 }) { mut v =>
+                        v.text("name", d.name, v.style(ui.Style { font: medium(13.0) }))
+                        meter(s, mut v, if d.total > 0 { used.to_f32() / d.total.to_f32() } else { 0.0 })
+                        v.text("used", "${plat.size_text(d.free)} available of ${plat.size_text(d.total)}", v.style(ui.Style { font: font(11.0), color: .Some(s.look.second) }))
+                    }
+                    button(s, mut v, "scan", "Scan", false, .ScanVolume { ix: i.to_u32() })
+                }
+            }
+            v.row("more", ui.Box { justify: .Center, gap: 10.0 }) { mut v =>
+                button(s, mut v, "home", "Scan Home Folder", true, .Do(.ScanHome))
+                button(s, mut v, "pick", "Choose Folder\u{2026}", false, .Do(.ScanFolder))
+            }
+        }
+    }
+}
+
+fn meter(s: State, mut v: ui.View<Msg>, part: f32) {
+    v.row("meter", ui.Box { h: .Fixed(4.0), style: v.style(ui.Style { radius: 2.0, bg: .Some(s.look.press), clip_children: true }) }) { mut v =>
+        v.rect("used", ui.Box { w: .Fixed(260.0 * part), h: .Fill, style: v.style(ui.Style { bg: .Some(s.look.accent), radius: 2.0 }) })
+    }
+}
+
+// What an item is
+
+pub fn details(s: State, mut v: ui.View<Msg>) {
+    let id = s.picked() ?? s.place.node
+    let t = s.g.tree
+    let n = t.nodes[plat.at(id)]
+    let path = s.path_of(id)
+    let folder = is_folder(t, id)
+    let note = plat.look_up(path.view_of(), s.home)
+    let quiet = v.style(ui.Style { font: font(11.0), color: .Some(s.look.second) })
+    v.col("info", ui.Box { w: .Fixed(INFO_W), h: .Fill, gap: 14.0, pad: ui.Insets { left: 16.0, top: 16.0, right: 14.0, bottom: 12.0 }, style: v.style(ui.Style { bg: .Some(s.look.bar), clip_children: true }) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: 1.0, h: 10_000.0 }, fill: s.look.line })
+        v.row("head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            v.icon("icon", text_of(path), ui.Size { w: 36.0, h: 36.0 }, ui.IconSpec { kind: .File, tint: .Native {} })
+            v.col("title", ui.Box { gap: 2.0 }) { mut v =>
+                v.text("name", shorten(s.title_of(id), 13.0, true, INFO_W - 78.0), v.style(ui.Style { font: strong(13.0) }))
+                v.text("size", plat.size_text(n.dsize), quiet)
+            }
+        }
+        if note.rule is .Some(i) {
+            v.col("what", ui.Box { gap: 4.0 }) { mut v =>
+                v.text("title", if note.exact { plat.RULES[i].title.clone() } else { "In ${plat.RULES[i].title}" }, v.style(ui.Style { font: medium(12.0) }))
+                para(s, mut v, "text", plat.RULES[i].text)
+            }
+        }
+        let why = if s.phase is .Filling { "" } else { s.trash_refusal(id) }
+        let warn = if note.guard == .System { "Protected. macOS needs it where it is." } else if why != "" && id != s.place.node { why } else if note.guard == .Managed { "Better changed in the app that manages it than here." } else if note.guard == .Rebuild { "Can usually be made or downloaded again." } else { "" }
+        if warn != "" {
+            v.row("care", ui.Box { gap: 6.0 }) { mut v =>
+                v.system_symbol("mark", if note.guard == .System || why != "" { "lock.fill" } else if note.guard == .Managed { "exclamationmark.triangle" } else { "arrow.triangle.2.circlepath" }, 14.0, 11.0, ui.FACE_REGULAR, .Color { color: s.look.second })
+                para(s, mut v, "text", warn)
+            }
+        }
+        v.col("facts", ui.Box { gap: 6.0 }) { mut v =>
+            fact(s, mut v, "Kind", if folder { if is_package(t, id) { "Package" } else { "Folder" } } else { plat.kind_of(plat.name_bytes(t, id), plat.kind_at(t, n.parent)).label() })
+            if folder { fact(s, mut v, "Contains", plat.items_text(plat.items_in(t, id))) }
+            // Sparse, compressed and cloud files hold more or less than the space they take.
+            if n.asize > n.dsize + n.dsize / 10 + 8192 { fact(s, mut v, "If Copied", plat.size_text(n.asize)) }
+            let when = plat.mtime_of(t, id)
+            if when > 0 { fact(s, mut v, "Modified", plat.date_text(when, s.zone)) }
+            if plat.is_link(n) { fact(s, mut v, "Hard Link", "Shares its space with another name") }
+            if n.flags.has(bdu.FLAG_DATALESS) { fact(s, mut v, "In the Cloud", "Not on this Mac") }
+        }
+        para(s, mut v, "where", text_of(path))
+        if s.manager is .Some((_, title)) { button(s, mut v, "manage", title, false, .Do(.Settings)) }
+    }
+}
+
+fn fact(s: State, mut v: ui.View<Msg>, name: str, value: str) {
+    v.row(name, ui.Box { gap: 8.0 }) { mut v =>
+        v.text_box("name", name, .Fixed(70.0), .Hug, v.style(ui.Style { font: font(11.0), color: .Some(s.look.second) }))
+        para_in(s, mut v, "value", value, s.look.text)
+    }
+}
+
+fn para(s: State, mut v: ui.View<Msg>, key: str, text: str) { para_in(s, mut v, key, text, s.look.second) }
+fn para_in(_s: State, mut v: ui.View<Msg>, key: str, text: str, color: ui.Color) {
+    v.text_box(key, text, .Fill, .Hug, v.style(ui.Style { font: font(11.0), color: .Some(color) }))
+}
+
+// A disk's space and snapshots
+
+const PAGE_W: f32 = 720.0
+
+pub fn storage(s: State, mut v: ui.View<Msg>) {
+    let room = s.win.h - BAR_H - FOOT_H
+    let wide = s.win.w - s.areas().side - 56.0
+    v.scroll("disk", ui.Box { h: .Fixed(room) }) { mut v =>
+        v.col("page", ui.Box { pad: ui.Insets { left: 28.0, top: 24.0, right: 28.0, bottom: 24.0 } }) { mut v =>
+            v.col("column", ui.Box { w: .Fixed(if wide < PAGE_W { wide } else { PAGE_W }), gap: 26.0 }) { mut v =>
+                if s.volumes.is_empty() { return }
+                space(s, mut v, s.volumes[s.disk])
+                snapshots(s, mut v)
+            }
+        }
+    }
+}
+
+fn line_row(s: State, mut v: ui.View<Msg>, name: str, value: str, about: str) {
+    v.row(name, ui.Box { gap: 12.0, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: PAGE_W, h: 1.0 }, fill: s.look.line })
+        v.text_box("name", name, .Fixed(170.0), .Hug, v.style(ui.Style { font: font(12.0) }))
+        v.text_box("value", value, .Fixed(80.0), .Hug, v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) }))
+        para(s, mut v, "about", about)
+    }
+}
+
+/// Where the disk's space is, as far as macOS and the scan can say.
+fn space(s: State, mut v: ui.View<Msg>, d: plat.mac.Volume) {
+    v.col("space", ui.Box {}) { mut v =>
+        v.text("title", d.name, v.style(ui.Style { font: strong(15.0) }))
+        v.spacer("gap", .Fixed(1.0), .Fixed(10.0))
+        line_row(s, mut v, "Capacity", plat.size_text(d.total), "")
+        line_row(s, mut v, "Available", plat.size_text(d.free), if d.reclaimable > d.free { "macOS can clear ${plat.size_text(d.reclaimable - d.free)} more by itself when space runs low." } else { "" })
+        for u in s.shared {
+            let (name, about) = role_text(u)
+            line_row(s, mut v, name, plat.size_text(u.bytes), about)
+        }
+        let scanned = text_of(s.root) == d.path && (s.phase is .Ready || s.phase is .Refreshing)
+        if scanned {
+            line_row(s, mut v, "Files Found by the Scan", plat.size_text(s.g.tree.nodes[0].dsize), if s.g.tree.error_count > 0 { "${plat.count_text(s.g.tree.error_count)} folders could not be read and are not counted." } else { "" })
+        }
+        v.spacer("gap2", .Fixed(1.0), .Fixed(8.0))
+        para(s, mut v, "note", "The map counts the space each file takes. A volume can use more than its files add up to, because snapshots and file system records are not files, or less, because copies made on the same disk share their space until one is changed. macOS does not say how much of the difference each is.")
+    }
+}
+
+fn role_text(u: plat.mac.Used) -> (str, str) {
+    match u.role {
+        "System" => ("macOS", "The sealed system volume.")
+        "Data" => (u.name.clone(), "Your files, apps and settings, with their snapshots.")
+        "VM" => ("Virtual Memory", "Swap files. macOS manages them.")
+        "Preboot" => ("Startup Files", "What this Mac needs to start.")
+        "Recovery" => ("Recovery", "Tools for repairing or reinstalling macOS.")
+        "Update" => ("Update", "Used while installing macOS updates.")
+        _ => (u.name.clone(), "")
+    }
+}
+
+fn snapshots(s: State, mut v: ui.View<Msg>) {
+    v.col("snapshots", ui.Box {}) { mut v =>
+        v.row("title", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text("text", "Snapshots", v.style(ui.Style { font: strong(15.0) }))
+            v.space()
+            button(s, mut v, "disk", "Disk Utility", false, .Do(.DiskUtility))
+            button(s, mut v, "tm", "Time Machine Settings", false, .Do(.TimeMachine))
+        }
+        v.spacer("gap", .Fixed(1.0), .Fixed(6.0))
+        para(s, mut v, "note", "A snapshot keeps the disk as it was at one moment, so deleted files can go on taking space until it expires. Time Machine and macOS updates make and remove them.")
+        v.spacer("gap2", .Fixed(1.0), .Fixed(10.0))
+        match s.snapshots_known {
+            .None => para(s, mut v, "wait", "Reading\u{2026}")
+            .Some(false) => para(s, mut v, "wait", "This disk has no snapshots to list. It may not use APFS.")
+            .Some(true) => {
+                if s.snapshots.is_empty() { para(s, mut v, "wait", "No snapshots") }
+                for i in 0..s.snapshots.len() { snapshot(s, mut v, i) }
+            }
+        }
+    }
+}
+
+fn snapshot(s: State, mut v: ui.View<Msg>, i: u64) {
+    let (volume, snap) = s.snapshots[i]
+    let quiet = v.style(ui.Style { font: font(11.0), color: .Some(s.look.second) })
+    let open = s.snap_open == .Some(i.to_u32())
+    v.col_ix(i, ui.Box { style: v.style(ui.Style { hover_bg: .Some(s.look.hover) }) }) { mut v =>
+        v.on_click(.PickSnapshot { ix: i.to_u32() })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: PAGE_W, h: 1.0 }, fill: s.look.line })
+        v.row("line", ui.Box { h: .Fixed(26.0), gap: 12.0, align: .Center }) { mut v =>
+            v.text_box("kind", snapshot_kind(snap.name), .Fixed(150.0), .Hug, v.style(ui.Style { font: font(12.0) }))
+            v.text_box("date", snapshot_date(snap.name), .Fixed(150.0), .Hug, v.style(ui.Style { font: font(12.0) }))
+            v.text_box("volume", volume, .Fixed(60.0), .Hug, quiet)
+            v.text_box("purge", match snap.purgeable { .Some(true) => "macOS can remove it", .Some(false) => "Kept until no longer needed", .None => "Not known" }, .Fill, .Hug, quiet)
+        }
+        if open {
+            v.col("more", ui.Box { gap: 4.0, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 10.0 } }) { mut v =>
+                fact(s, mut v, "Name", snap.name)
+                fact(s, mut v, "UUID", if snap.uuid == "" { "Not available" } else { snap.uuid.clone() })
+                fact(s, mut v, "XID", if snap.xid == "" { "Not available" } else { snap.xid.clone() })
+                fact(s, mut v, "Size", "Not available. macOS does not report it without administrator access.")
+                if snap.pins == .Some(true) { fact(s, mut v, "Resizing", "The disk\u{2019}s container cannot shrink past this snapshot") }
+            }
+        }
+    }
+}
+
+pub fn snapshot_kind(name: str) -> str {
+    if name.starts_with("com.apple.TimeMachine.") { "Time Machine" }
+    else if name.starts_with("com.apple.os.update-") { "macOS Update" }
+    else if name.starts_with("com.bombich.ccc") { "Carbon Copy Cloner" }
+    else { "Other" }
+}
+
+/// The moment in a Time Machine snapshot's name. Other names do not have one.
+pub fn snapshot_date(name: str) -> str {
+    if !name.starts_with("com.apple.TimeMachine.") { return "Date not available" }
+    let stamp = name[22..].clone()
+    let p: Vec<str> = [x.clone() for x in stamp.split("-")]
+    if p.len() < 4 || p[3].len() < 4 { return "Date not available" }
+    let m = try { std.text.parse_u64(p[1])? } catch { _ => 0 }
+    if m < 1 || m > 12 { return "Date not available" }
+    let day = try { std.text.parse_u64(p[2])? } catch { _ => 0 }
+    "${plat.MONTHS[m - 1]} $day, ${p[0]} at ${p[3][0..2]}:${p[3][2..4]}"
+}

@@ -134,6 +134,7 @@ static PlatTarget *g_target;
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if (item.action != @selector(command:)) return YES;
+    if (item.representedObject && NSApp.currentEvent.type == NSEventTypeKeyDown) return NO;
     item.state = (g_checked >> item.tag) & 1 ? NSControlStateValueOn : NSControlStateValueOff;
     return (g_enabled >> item.tag) & 1;
 }
@@ -193,6 +194,11 @@ static PlatTarget *g_target;
         for (NSView *v in [w.contentView.subviews copy])
             if ([v.identifier isEqual:@"trash"]) [v removeFromSuperview];
     }];
+    // The drag took the mouse-up for itself; the window still needs one to let go of the cell.
+    NSEvent *up = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:g_mouse.locationInWindow modifierFlags:0
+                                    timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:g_window.windowNumber
+                                      context:nil eventNumber:0 clickCount:1 pressure:0];
+    [NSApp postEvent:up atStart:NO];
     post_event(EV_DRAG_ENDED, op == NSDragOperationDelete, 0, 0, 0, nil);
 }
 @end
@@ -216,6 +222,9 @@ static void fill_menu(NSMenu *root, NSString *spec, SEL action, void (^submenu)(
             [stack addObject:sub];
             continue;
         }
+        // "!" leaves the key press to the window, where a search field may want it.
+        bool soft = [key hasPrefix:@"!"];
+        if (soft) key = [key substringFromIndex:1];
         NSEventModifierFlags mods = 0;
         while (key.length > 1) {
             unichar c = [key characterAtIndex:0];
@@ -234,6 +243,7 @@ static void fill_menu(NSMenu *root, NSString *spec, SEL action, void (^submenu)(
         it.keyEquivalentModifierMask = mods;
         it.target = g_target;
         it.tag = f[0].integerValue;
+        it.representedObject = soft ? @"soft" : nil;
         it.enabled = ![f[1] isEqual:@"-"];
         it.state = [f[1] isEqual:@"x"] ? NSControlStateValueOn : NSControlStateValueOff;
     }
@@ -436,6 +446,20 @@ void plat_open_link(const uint8_t *link, size_t n) {
     NSString *s = str(link, n);
     NSURL *u = [s hasPrefix:@"/"] ? [NSURL fileURLWithPath:s] : [NSURL URLWithString:s];
     if (u) [NSWorkspace.sharedWorkspace openURL:u];
+}
+
+// The name of an installed app, or nothing.
+size_t plat_app_name(const uint8_t *bundle, size_t n) {
+    NSURL *u = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:str(bundle, n)];
+    if (!u) return answer(nil);
+    NSString *name = [NSFileManager.defaultManager displayNameAtPath:u.path];
+    if ([name.pathExtension isEqual:@"app"]) name = name.stringByDeletingPathExtension;
+    return answer([name dataUsingEncoding:NSUTF8StringEncoding]);
+}
+
+void plat_open_app(const uint8_t *bundle, size_t n) {
+    NSURL *u = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:str(bundle, n)];
+    if (u) [NSWorkspace.sharedWorkspace openApplicationAtURL:u configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
 }
 
 void plat_reveal(const uint8_t *path, size_t n) {
@@ -761,8 +785,6 @@ size_t plat_setting(const uint8_t *key, size_t n) {
 void plat_set_setting(const uint8_t *key, size_t n, const uint8_t *value, size_t vn) {
     [NSUserDefaults.standardUserDefaults setObject:str(value, vn) forKey:str(key, n)];
 }
-
-int64_t plat_zone_offset(void) { return NSTimeZone.localTimeZone.secondsFromGMT; }
 
 // Leaves at once: a worker stuck on a dead network volume must not keep a closed app alive.
 void plat_exit(void) {

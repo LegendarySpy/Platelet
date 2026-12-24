@@ -1,0 +1,241 @@
+/// Every command, by one number that the menu bar, the popup menus and the keyboard share.
+namespace plat.app
+
+@derive(Copy, Eq, Show)
+pub enum Act {
+    None
+    ScanFolder, ScanHome, Rescan, Stop
+    Back, Forward, Up, ZoomIn
+    OpenItem, Reveal, QuickLook, GetInfo, CopyFile, CopyPath, RescanFolder, Trash, PutBack
+    Find, Isolate, ClearFilters
+    ShowSide, ShowInfo, ShowLegend
+    ByKind, ByFolder, ByAge, ByGuard
+    Snapshots, DiskUtility, TimeMachine, KeepIndex, ForgetIndex
+    AllSizes, Over10M, Over100M, Over1G, Under1M
+    AnyAge, ThisWeek, ThisMonth, ThisYear, OverYear
+    Settings
+}
+
+pub const ACTS: [Act; 44] = [
+    .None, .ScanFolder, .ScanHome, .Rescan, .Stop, .Back, .Forward, .Up, .ZoomIn, .OpenItem, .Reveal, .QuickLook, .GetInfo, .CopyFile, .CopyPath
+    .RescanFolder, .Trash, .PutBack, .Find, .Isolate, .ClearFilters, .ShowSide, .ShowInfo, .ShowLegend, .ByKind, .ByFolder, .ByAge, .ByGuard
+    .Snapshots, .DiskUtility, .TimeMachine, .KeepIndex, .ForgetIndex, .AllSizes, .Over10M, .Over100M, .Over1G, .Under1M, .AnyAge, .ThisWeek, .ThisMonth, .ThisYear, .OverYear, .Settings
+]
+/// Menu numbers past the commands stand for the file kinds.
+pub const KIND_TAG: u64 = 100
+
+pub fn tag(a: Act) -> u64 {
+    for i in 0..ACTS.len() { if ACTS[i] == a { return i } }
+    0
+}
+
+const MB: u64 = 1_000_000
+
+/// Whether a command does anything right now.
+pub fn State.can(s: State, a: Act) -> bool {
+    let map = s.page is .Map
+    let one = map && s.picked() is .Some(_)
+    match a {
+        .None => false
+        .ScanFolder | .ScanHome | .ShowSide | .KeepIndex | .Snapshots | .DiskUtility | .TimeMachine | .Settings | .ForgetIndex => true
+        .Find => !(s.phase is .Empty)
+        .Rescan => !s.scanning() && !(s.phase is .Empty)
+        .Stop => s.scanning()
+        .Back => s.back.len() > 0 || s.page is .Storage
+        .Forward => s.ahead.len() > 0 && map
+        .Up => map && (s.place.skip > 0 || s.place.node != bdu.ROOT_ID)
+        .ZoomIn => match s.sel { .Some(p) => map && (p.skip > 0 || is_folder(s.g.tree, p.node)), .None => false }
+        .OpenItem | .Reveal | .QuickLook | .GetInfo | .CopyFile | .CopyPath => one
+        .RescanFolder => match s.picked() { .Some(id) => map && is_folder(s.g.tree, id) && !(s.phase is .Filling), .None => false }
+        .Trash => match s.picked() { .Some(id) => map && s.trash_refusal(id) == "", .None => false }
+        .PutBack => s.trashed.len() > 0
+        .Isolate => s.matches is .Some(_)
+        .ClearFilters => s.query.has_filters()
+        _ => map
+    }
+}
+
+pub fn State.on(s: State, a: Act) -> bool {
+    match a {
+        .Isolate => s.isolate
+        .ShowSide => s.side_on
+        .ShowInfo => s.info_on
+        .ShowLegend => s.legend_on
+        .ByKind => s.color_by is .Kind
+        .ByFolder => s.color_by is .Folder
+        .ByAge => s.color_by is .Age
+        .ByGuard => s.color_by is .Guard
+        .KeepIndex => s.keep_index
+        .AllSizes => s.query.least == 0 && s.query.most == 0
+        .Over10M => s.query.least == 10 * MB
+        .Over100M => s.query.least == 100 * MB
+        .Over1G => s.query.least == 1000 * MB
+        .Under1M => s.query.most == MB
+        .AnyAge => s.query.age is .Any
+        .ThisWeek => s.query.age is .Week
+        .ThisMonth => s.query.age is .Month
+        .ThisYear => s.query.age is .Year
+        .OverYear => s.query.age is .Older
+        _ => false
+    }
+}
+
+/// Sets a size filter.
+pub fn set_size(mut q: plat.Query, a: Act) {
+    q.least = match a { .Over10M => 10 * MB, .Over100M => 100 * MB, .Over1G => 1000 * MB, _ => 0 }
+    q.most = match a { .Under1M => MB, _ => 0 }
+}
+
+pub fn set_age(mut q: plat.Query, a: Act) {
+    q.age = match a { .ThisWeek => .Week, .ThisMonth => .Month, .ThisYear => .Year, .OverYear => .Older, _ => .Any }
+}
+
+priv fn line(mut out: str, a: Act, title: str, key: str) { out.push("${tag(a)}\t\t$title\t$key\n") }
+priv fn mark(mut out: str, text: str) { out.push("0\t\t$text\t\n") }
+
+/// The commands added to the menu bar. A "!" before a shortcut leaves the key to the window, so
+/// a search field being typed in keeps it.
+pub fn menu_bar() -> str {
+    let m = ""
+    mark(mut m, ">File")
+    line(mut m, .ScanFolder, "Scan Folder\u{2026}", "@$$o")
+    line(mut m, .ScanHome, "Scan Home Folder", "@$$h")
+    line(mut m, .Rescan, "Scan Again", "@$$r")
+    line(mut m, .Stop, "Stop Scan", "@.")
+    mark(mut m, "-")
+    line(mut m, .OpenItem, "Open", "@o")
+    line(mut m, .Reveal, "Reveal in Finder", "@r")
+    line(mut m, .QuickLook, "Quick Look", "!space")
+    line(mut m, .GetInfo, "Get Info", "@i")
+    line(mut m, .CopyPath, "Copy Path", "@~c")
+    mark(mut m, "-")
+    line(mut m, .Trash, "Move to Trash", "!@delete")
+    line(mut m, .PutBack, "Put Back", "@$$delete")
+    mark(mut m, "-")
+    line(mut m, .KeepIndex, "Remember Scans", "")
+    line(mut m, .ForgetIndex, "Forget Saved Scans\u{2026}", "")
+    mark(mut m, "<")
+    mark(mut m, ">Edit")
+    mark(mut m, "-")
+    line(mut m, .Find, "Find", "!@f")
+    line(mut m, .Isolate, "Show Only Matches", "@$$f")
+    mark(mut m, "<")
+    mark(mut m, ">View")
+    line(mut m, .ByKind, "Color by File Type", "@1")
+    line(mut m, .ByFolder, "Color by Folder", "@2")
+    line(mut m, .ByAge, "Color by Date Modified", "@3")
+    line(mut m, .ByGuard, "Color by Protection", "@4")
+    mark(mut m, "-")
+    line(mut m, .ShowLegend, "Show Legend", "@~l")
+    line(mut m, .ShowSide, "Show Sidebar", "@~s")
+    line(mut m, .ShowInfo, "Show Details", "@~i")
+    mark(mut m, "-")
+    line(mut m, .Snapshots, "Storage and Snapshots", "@$$s")
+    mark(mut m, "-")
+    mark(mut m, "<")
+    mark(mut m, ">Go")
+    line(mut m, .Back, "Back", "@[")
+    line(mut m, .Forward, "Forward", "@]")
+    line(mut m, .Up, "Enclosing Folder", "!@up")
+    line(mut m, .ZoomIn, "Zoom Into Folder", "!@down")
+    mark(mut m, "<")
+    m
+}
+
+/// Tells the menu bar which commands work and which are ticked.
+pub fn sync_menu(s: State) needs { plat.mac.Native } {
+    let can: u64 = 0
+    let on: u64 = 0
+    for i in 0..ACTS.len() {
+        if s.can(ACTS[i]) { can |= 1u64 << i }
+        if s.on(ACTS[i]) { on |= 1u64 << i }
+    }
+    plat.mac.menu_state(can, on)
+}
+
+/// A popup menu's line, ticked or dimmed as things stand.
+priv fn item(mut out: str, s: State, a: Act, title: str, key: str) {
+    let state = if !s.can(a) { "-" } else if s.on(a) { "x" } else { "" }
+    out.push("${tag(a)}\t$state\t$title\t$key\n")
+}
+
+pub fn view_menu(s: State) -> str {
+    let m = ""
+    item(mut m, s, .ByKind, "Color by File Type", "")
+    item(mut m, s, .ByFolder, "Color by Folder", "")
+    item(mut m, s, .ByAge, "Color by Date Modified", "")
+    item(mut m, s, .ByGuard, "Color by Protection", "")
+    mark(mut m, "-")
+    item(mut m, s, .ShowLegend, "Legend", "")
+    item(mut m, s, .ShowInfo, "Details", "")
+    m
+}
+
+pub fn filter_menu(s: State) -> str {
+    let m = ""
+    mark(mut m, ">Kind")
+    out_kind(mut m, KIND_TAG, "Any Kind", s.query.kind is .None)
+    mark(mut m, "-")
+    for i in 0..plat.KINDS.len() { out_kind(mut m, KIND_TAG + 1 + i, plat.KINDS[i].label(), s.query.kind == .Some(plat.KINDS[i])) }
+    mark(mut m, "<")
+    mark(mut m, ">Size")
+    item(mut m, s, .AllSizes, "Any Size", "")
+    mark(mut m, "-")
+    item(mut m, s, .Under1M, "Under 1 MB", "")
+    item(mut m, s, .Over10M, "Over 10 MB", "")
+    item(mut m, s, .Over100M, "Over 100 MB", "")
+    item(mut m, s, .Over1G, "Over 1 GB", "")
+    mark(mut m, "<")
+    mark(mut m, ">Date Modified")
+    item(mut m, s, .AnyAge, "Any Date", "")
+    mark(mut m, "-")
+    item(mut m, s, .ThisWeek, "Past Week", "")
+    item(mut m, s, .ThisMonth, "Past Month", "")
+    item(mut m, s, .ThisYear, "Past Year", "")
+    item(mut m, s, .OverYear, "More Than a Year Ago", "")
+    mark(mut m, "<")
+    mark(mut m, "-")
+    item(mut m, s, .Isolate, "Show Only Matches", "")
+    item(mut m, s, .ClearFilters, "Clear Filters", "")
+    m
+}
+
+priv fn out_kind(mut out: str, n: u64, title: str, on: bool) { out.push("$n\t${if on { "x" } else { "" }}\t$title\t\n") }
+
+/// The menu for whatever is selected: only what applies to it.
+pub fn item_menu(s: State) -> str {
+    let m = ""
+    let .Some(p) = s.sel else {
+        item(mut m, s, .Up, "Enclosing Folder", "")
+        item(mut m, s, .Rescan, "Scan Again", "")
+        return m
+    }
+    if p.skip > 0 { item(mut m, s, .ZoomIn, "Show Smaller Items", ""); return m }
+    let folder = is_folder(s.g.tree, p.node)
+    item(mut m, s, .OpenItem, "Open", "")
+    if !folder { mark(mut m, ">Open With"); mark(mut m, "<") }
+    item(mut m, s, .Reveal, "Reveal in Finder", "")
+    item(mut m, s, .QuickLook, "Quick Look", "")
+    item(mut m, s, .GetInfo, "Get Info", "")
+    item(mut m, s, .CopyPath, "Copy Path", "")
+    if folder {
+        mark(mut m, "-")
+        item(mut m, s, .ZoomIn, "Zoom Into Folder", "")
+        item(mut m, s, .RescanFolder, "Scan This Folder Again", "")
+    }
+    if s.manager is .Some((_, title)) { mark(mut m, "-"); item(mut m, s, .Settings, title, "") }
+    mark(mut m, "-")
+    item(mut m, s, .Trash, "Move to Trash", "")
+    m
+}
+
+/// The app or settings page that looks after an item, and what to call going there. An app that
+/// is not installed is not offered.
+pub fn manager(note: plat.Note) -> Option<(str, str)> needs { plat.mac.Native } {
+    let .Some(i) = note.because else { return .None }
+    let opens = plat.RULES[i].opens
+    if opens == "" { return .None }
+    if opens.starts_with("x-apple") { return .Some((opens.clone(), "Open Settings")) }
+    let name = plat.mac.app_name(opens)
+    if name == "" { .None } else { .Some((opens.clone(), "Open $name")) }
+}

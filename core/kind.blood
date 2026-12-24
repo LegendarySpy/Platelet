@@ -46,7 +46,7 @@ pub fn kind_of_extension(ext: str) -> Kind {
     match ext {
         "" => .Other
         "app" | "pkg" | "exe" | "msi" | "ipa" | "apk" | "appex" | "xpc" => .App
-        "pdf" | "doc" | "docx" | "pages" | "txt" | "rtf" | "rtfd" | "md" | "odt" | "tex" | "epub" | "mobi" | "xls" | "xlsx" | "numbers" | "csv" | "tsv" | "ppt" | "pptx" | "key" | "ods" | "odp" | "eml" | "emlx" | "mbox" | "log" => .Document
+        "pdf" | "doc" | "docx" | "pages" | "txt" | "rtf" | "rtfd" | "md" | "odt" | "tex" | "epub" | "mobi" | "xls" | "xlsx" | "numbers" | "csv" | "tsv" | "ppt" | "pptx" | "key" | "ods" | "odp" | "eml" | "emlx" | "mbox" | "log" | "blend" | "fbx" | "obj" | "stl" | "3mf" | "step" | "f3d" | "c4d" | "dwg" | "glb" | "usdz" => .Document
         "jpg" | "jpeg" | "png" | "gif" | "heic" | "heif" | "tif" | "tiff" | "bmp" | "webp" | "avif" | "svg" | "ico" | "icns" | "psd" | "psb" | "ai" | "sketch" | "fig" | "raw" | "cr2" | "cr3" | "nef" | "arw" | "dng" | "raf" | "orf" | "rw2" | "exr" | "hdr" | "xcf" | "afphoto" | "photoslibrary" | "aplibrary" | "lrlibrary" | "lrdata" | "car" | "ktx" | "ktx2" | "dds" => .Image
         "mp4" | "mov" | "m4v" | "mkv" | "avi" | "webm" | "wmv" | "flv" | "mpg" | "mpeg" | "mts" | "m2ts" | "3gp" | "mxf" | "braw" | "r3d" | "vob" | "fcpbundle" | "imovielibrary" | "tvlibrary" | "prproj" => .Video
         "mp3" | "m4a" | "aac" | "wav" | "aif" | "aiff" | "flac" | "alac" | "ogg" | "opus" | "wma" | "mid" | "midi" | "caf" | "m4b" | "m4p" | "logicx" | "band" | "musiclibrary" | "als" | "exs" | "nki" | "nkx" | "vst" | "vst3" | "component" => .Audio

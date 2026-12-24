@@ -14,6 +14,8 @@ pub extern service Native {
     fn drag(path: [u8], may_trash: bool, x: f64, y: f64, w: f64, h: f64) -> bool = "plat_drag"
     fn open(path: [u8]) = "plat_open"
     fn open_link(link: [u8]) = "plat_open_link"
+    fn app_name(bundle: [u8]) -> u64 = "plat_app_name"
+    fn open_app(bundle: [u8]) = "plat_open_app"
     fn reveal(path: [u8]) = "plat_reveal"
     fn info(path: [u8]) -> bool = "plat_info"
     fn copy(path: [u8], as_text: bool) = "plat_copy"
@@ -34,7 +36,6 @@ pub extern service Native {
     fn full_access() -> bool = "plat_full_access"
     fn setting(key: [u8]) -> u64 = "plat_setting"
     fn set_setting(key: [u8], value: [u8]) = "plat_set_setting"
-    fn zone_offset() -> i64 = "plat_zone_offset"
     fn exit() = "plat_exit"
 }
 
@@ -204,6 +205,9 @@ pub fn drag(path: [u8], may_trash: bool, bar: (f32, f32, f32, f32)) -> bool need
 
 pub fn open(path: [u8]) needs { Native } { Native.open(path) }
 pub fn open_link(link: str) needs { Native } { Native.open_link(link) }
+/// What an installed app is called, or nothing when it is not here.
+pub fn app_name(bundle: str) -> str needs { Native } { std.text.from_utf8_lossy(taken(Native.app_name(bundle)).view_of()) }
+pub fn open_app(bundle: str) needs { Native } { Native.open_app(bundle) }
 pub fn reveal(path: [u8]) needs { Native } { Native.reveal(path) }
 pub fn info(path: [u8]) -> bool needs { Native } { Native.info(path) }
 pub fn copy_file(path: [u8]) needs { Native } { Native.copy(path, false) }
@@ -287,7 +291,6 @@ pub fn journal(path: [u8]) -> (u64, u64, u64) needs { Native } {
 pub fn full_access() -> bool needs { Native } { Native.full_access() }
 pub fn setting(key: str) -> str needs { Native } { std.text.from_utf8_lossy(taken(Native.setting(key)).view_of()) }
 pub fn set_setting(key: str, value: str) needs { Native } { Native.set_setting(key, value) }
-pub fn zone_offset() -> i64 needs { Native } { Native.zone_offset() }
 
 /// Ends the app now, even while a read is stuck on a dead volume.
 pub fn exit() needs { Native } { Native.exit() }

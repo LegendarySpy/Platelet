@@ -45,7 +45,7 @@ pub fn share_text(part: u64, whole: u64) -> str {
     if tenths % 10 == 0 { "${tenths / 10}%" } else { "${tenths / 10}.${tenths % 10}%" }
 }
 
-const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+pub const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 /// `Dec 24, 2026`, in the zone `offset` seconds east of UTC.
 pub fn date_text(unix: i64, offset: i64) -> str {

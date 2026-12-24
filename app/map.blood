@@ -1,0 +1,195 @@
+/// The treemap as the GPU sees it: two triangles a cell and a list of labels, rebuilt only when
+/// the layout, its colors or its size change.
+namespace plat.app
+
+pub struct Label { pub at: ui.Rect, pub text: str, pub font: ui.Font, pub color: ui.Color }
+
+/// What the map draws and what it was made from.
+pub struct Treemap {
+    pub lay: plat.Layout
+    pub tris: Vec<ui.engine.TriInst> = []
+    pub labels: Vec<Label> = []
+    pub rev: u64 = 0
+    pub zoom: u32 = 0
+    /// The map before the last move between folders, for the moment the two are both on screen.
+    pub before: Vec<ui.engine.TriInst> = []
+    pub from: ui.Rect
+    pub inward: bool = true
+}
+
+pub fn Treemap.empty() -> Treemap { Treemap { lay: plat.Layout {}, from: ui.Rect.zero() } }
+
+/// Adds a rectangle as two triangles with sharp edges.
+pub fn push_rect(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, w: f32, h: f32, c: ui.Color) {
+    if w <= 0.0 || h <= 0.0 { return }
+    let sharp = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+    out.push(ui.engine.tri_solid(x, y, x + w, y, x, y + h, c, 1.0, ui.engine.NO_CLIP, sharp))
+    out.push(ui.engine.tri_solid(x + w, y, x + w, y + h, x, y + h, c, 1.0, ui.engine.NO_CLIP, sharp))
+}
+
+pub fn snap(v: f32, scale: f32) -> f32 { (v * scale).round() / scale }
+
+/// A cell's rectangle on whole device pixels, short of its right and bottom edge by the gap.
+pub fn cell_rect(c: plat.Cell, scale: f32) -> ui.Rect {
+    let x = snap(c.x, scale)
+    let y = snap(c.y, scale)
+    let gap = if c.w > 6.0 && c.h > 6.0 { 1.0 } else { 1.0 / scale }
+    ui.Rect { x, y, w: snap(c.x + c.w, scale) - x - gap, h: snap(c.y + c.h, scale) - y - gap }
+}
+
+priv fn cell_color(s: State, c: plat.Cell, tops: Vec<u32>) -> ui.Color {
+    let dark = s.look.dark
+    match s.color_by {
+        .Kind => kind_color(c.kind, dark)
+        .Age => if c.shape is .Rest { age_color(4, dark) } else { age_color(age_step(newest_in(s.g.tree, c.node), s.now), dark) }
+        .Guard => {
+            let p = s.path_of(c.node)
+            guard_color(plat.look_up(p.view_of(), s.home).guard, dark)
+        }
+        .Folder => {
+            let cur = c.node
+            while cur != bdu.ROOT_ID && s.g.tree.nodes[plat.at(cur)].parent != s.place.node { cur = s.g.tree.nodes[plat.at(cur)].parent }
+            let i: u64 = 0
+            while i < tops.len() && tops[i] != cur.raw { i += 1 }
+            folder_color(if i < tops.len() { i } else { FOLDER_COLORS }, dark)
+        }
+    }
+}
+
+priv fn newest_in(t: bdu.Tree, id: bdu.NodeId) -> i64 { plat.mtime_of(t, id) }
+
+/// Lays the current place out and prepares everything the map draws.
+pub fn arrange(mut s: State) {
+    let a = s.areas()
+    s.place.node = plat.nearest_live(s.g.tree, s.place.node)
+    let only = s.isolate && s.matches is .Some(_)
+    s.map.lay = if only { plat.lay_out(s.g.tree, s.place, s.matches, a.map.w, a.map.h) } else { plat.lay_out(s.g.tree, s.place, .None, a.map.w, a.map.h) }
+    s.hover = .None
+    paint(mut s)
+}
+
+/// Colors and labels the layout there is.
+pub fn paint(mut s: State) {
+    let tris: Vec<ui.engine.TriInst> = Vec.with_capacity(s.map.lay.cells.len() * 2)
+    let labels: Vec<Label> = []
+    let scale = if s.win.scale > 0.0 { s.win.scale } else { 2.0 }
+    let look = s.look
+    let tops: Vec<u32> = []
+    if s.color_by is .Folder {
+        let (big, _) = plat.biggest(s.g.tree, .None, s.place.node, 1)
+        for (_, id) in big { if tops.len() < FOLDER_COLORS && is_folder(s.g.tree, id) { tops.push(id.raw) } }
+    }
+    for i in 0..s.map.lay.cells.len() {
+        let c = s.map.lay.cells[i]
+        let r = cell_rect(c, scale)
+        if r.w <= 0.0 || r.h <= 0.0 { continue }
+        let near: f32 = match s.matches {
+            .None => 1.0
+            .Some(m) => if c.shape is .Rest || m.has(c.node) { if c.shape is .Rest && !s.isolate { 0.0 } else { 1.0 } } else if m.bytes_of(s.g.tree, c.node) > 0 { 0.45 } else { 0.0 }
+        }
+        match c.shape {
+            .Open { titled } => {
+                push_rect(mut tris, r.x, r.y, r.w, r.h, look.strip)
+                if titled { title(mut labels, s, i, r) }
+            }
+            _ => {
+                let color = cell_color(s, c, tops)
+                if near < 1.0 { color = ui.Color.mix_srgb(ui.Color.mix_srgb(look.back, color, 0.22), color, near) }
+                push_rect(mut tris, r.x, r.y, r.w, r.h, color)
+                name(mut labels, s, c, r, color, near)
+            }
+        }
+    }
+    s.map.tris = move tris
+    s.map.labels = move labels
+    s.map.rev += 1
+}
+
+/// A folder's name, with the folders inside it that are all it holds.
+priv fn chain_title(s: State, i: u64) -> str {
+    let cells = s.map.lay.cells
+    let out = s.title_of(cells[i].node)
+    let k = i + 1
+    while k < cells[i].end.to_u64() && cells[k].bytes == cells[i].bytes && cells[k].shape is .Open { .. } { out.push(" \u{203A} ${s.title_of(cells[k].node)}"); k += 1 }
+    out
+}
+
+priv fn title(mut out: Vec<Label>, s: State, i: u64, r: ui.Rect) {
+    let c = s.map.lay.cells[i]
+    if r.w < 34.0 { return }
+    let size = plat.size_text(c.bytes)
+    let room = r.w - 10.0
+    let ink = s.look.ink
+    let size_w = width(size, 10.0, false)
+    let named = chain_title(s, i)
+    let fits = width(named, 11.0, true) + size_w + 12.0 <= room
+    let y = r.y + 2.0
+    out.push(Label { at: ui.Rect { x: r.x + 5.0, y, w: room, h: 14.0 }, text: shorten(named, 11.0, true, if fits { room - size_w - 8.0 } else { room }), font: strong(11.0), color: ui.Color.mix_srgb(s.look.strip, ink, 0.82) })
+    if fits { out.push(Label { at: ui.Rect { x: r.x + r.w - 5.0 - size_w - 1.0, y: y + 0.5, w: size_w + 2.0, h: 13.0 }, text: size, font: font(10.0), color: ui.Color.mix_srgb(s.look.strip, ink, 0.60) }) }
+}
+
+priv fn name(mut out: Vec<Label>, s: State, c: plat.Cell, r: ui.Rect, fill: ui.Color, near: f32) {
+    if r.w < 30.0 || r.h < 15.0 { return }
+    let ink = s.look.ink
+    let text = if c.shape is .Rest { "${plat.count_text(c.count.to_u64())} smaller" } else { s.title_of(c.node) }
+    let room = r.w - 10.0
+    let cut = shorten(text, 11.0, true, room)
+    // Two letters and an ellipsis say nothing.
+    if cut == "" || cut.ends_with("\u{2026}") && cut.len() < 8 { return }
+    let fade = 0.35 + 0.65 * near
+    out.push(Label { at: ui.Rect { x: r.x + 5.0, y: r.y + 3.0, w: room, h: 14.0 }, text: cut, font: medium(11.0), color: ui.Color.mix_srgb(fill, ink, if s.look.dark { 0.94 * fade } else { 0.82 * fade }) })
+    if r.h < 31.0 { return }
+    let size = plat.size_text(c.bytes)
+    if width(size, 10.0, false) > room { return }
+    out.push(Label { at: ui.Rect { x: r.x + 5.0, y: r.y + 17.0, w: room, h: 13.0 }, text: size, font: font(10.0), color: ui.Color.mix_srgb(fill, ink, if s.look.dark { 0.72 * fade } else { 0.62 * fade }) })
+}
+
+/// Advances of printable ASCII in San Francisco Text, in thousandths of an em, measured at 11 pt.
+/// Labels are cut by these, in one pass, long before the text system sees them.
+const PLAIN: [u16; 95] = [
+    293, 323, 489, 642, 642, 937, 723, 309, 394, 394, 483, 642, 309, 483, 309, 316, 642, 476, 615, 639, 655, 630, 648, 581, 650, 648, 309, 309, 642, 642, 642, 524
+    930, 686, 669, 728, 738, 607, 584, 758, 754, 279, 550, 670, 580, 886, 754, 783, 647, 783, 665, 649, 646, 749, 686, 979, 690, 667, 673, 394, 316, 394, 642, 595
+    512, 563, 626, 571, 626, 583, 374, 621, 600, 259, 258, 555, 265, 882, 595, 603, 622, 621, 393, 535, 375, 595, 554, 786, 536, 555, 551, 394, 271, 394, 642
+]
+const HEAVY: [u16; 95] = [
+    272, 345, 541, 662, 662, 1001, 738, 335, 417, 417, 486, 662, 335, 486, 335, 329, 670, 500, 634, 659, 677, 653, 672, 597, 679, 672, 335, 335, 662, 662, 662, 547
+    930, 717, 686, 738, 746, 618, 594, 761, 774, 306, 584, 697, 591, 900, 764, 787, 665, 787, 685, 667, 656, 758, 710, 1000, 717, 695, 676, 417, 329, 417, 662, 617
+    506, 582, 644, 583, 644, 596, 397, 638, 622, 278, 278, 586, 285, 915, 617, 615, 639, 639, 421, 557, 400, 617, 574, 826, 566, 583, 562, 417, 290, 417, 662
+]
+
+@inline
+priv fn advance(ch: u32, heavy: bool) -> f32 {
+    if ch >= 32 && ch < 127 {
+        let i = (ch - 32).to_u64()
+        (if heavy { HEAVY[i] } else { PLAIN[i] }).to_f32()
+    } else if ch >= 0x300 && ch < 0x370 { 0.0 } else if ch >= 0x1100 { 1040.0 } else { 700.0 }
+}
+
+pub fn width(text: str, pt: f32, heavy: bool) -> f32 {
+    let w: f32 = 0.0
+    for ch in text.chars() { w += advance(ch, heavy) }
+    w * pt / 1000.0
+}
+
+/// `text` cut to `room` with an ellipsis, or nothing when not even two letters fit.
+pub fn shorten(text: str, pt: f32, heavy: bool, room: f32) -> str {
+    let limit = room * 1000.0 / pt
+    let w: f32 = 0.0
+    let out = ""
+    let last_w: f32 = 0.0
+    let safe: u64 = 0
+    let n: u64 = 0
+    for ch in text.chars() {
+        w += advance(ch, heavy)
+        if w + 900.0 <= limit { n += 1 }
+        last_w = w
+    }
+    if last_w <= limit { return text.clone() }
+    if n < 2 { return "" }
+    for ch in text.chars() {
+        if safe == n { break }
+        out.push_char(ch)
+        safe += 1
+    }
+    "${out.trim()}\u{2026}"
+}

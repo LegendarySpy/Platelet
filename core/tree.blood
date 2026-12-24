@@ -25,6 +25,12 @@ pub fn name_bytes(t: bdu.Tree, id: bdu.NodeId) -> [u8] from { t } {
     t.names.bytes.view_range(from, from + n.name_len.to_u64())
 }
 
+/// Files and folders inside a folder, however deep. A file has none.
+pub fn items_in(t: bdu.Tree, id: bdu.NodeId) -> u64 {
+    let n = t.nodes[at(id)]
+    if n.flags.kind() is bdu.EntryKind.Dir { t.dirs[n.aux.to_u64()].items } else { 0 }
+}
+
 /// When the entry changed, or 0 where the tree does not know (a file with several hard links).
 pub fn mtime_of(t: bdu.Tree, id: bdu.NodeId) -> i64 {
     let n = t.nodes[at(id)]

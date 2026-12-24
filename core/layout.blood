@@ -50,7 +50,7 @@ priv struct Room { priv x: f64, priv y: f64, priv w: f64, priv h: f64 }
 pub fn lay_out(t: bdu.Tree, place: Place, only: Option<Matches>, w: f32, h: f32) -> Layout {
     let l = Layout {}
     let around = kind_at(t, place.node)
-    fill(mut l, t, only, place, Room { x: 0.0, y: 0.0, w: w.to_f64(), h: h.to_f64() }, 0, around)
+    fill(mut l, t, only, place, Room { x: 0.0, y: 0.0, w: w.to_f64(), h: h.to_f64() }, 0, 0, around)
     for i in 0..l.cells.len() { if l.cells[i].depth == 0 { l.total += l.cells[i].bytes } }
     l
 }
@@ -78,7 +78,7 @@ pub fn biggest(t: bdu.Tree, only: Option<Matches>, dir: bdu.NodeId, least: u64) 
 @derive(Copy)
 pub struct Rest { pub bytes: u64 = 0, pub count: u32 = 0 }
 
-priv fn fill(mut l: Layout, t: bdu.Tree, only: Option<Matches>, place: Place, room: Room, depth: u16, around: Option<Kind>) {
+priv fn fill(mut l: Layout, t: bdu.Tree, only: Option<Matches>, place: Place, room: Room, depth: u16, titles: u16, around: Option<Kind>) {
     if room.w < 1.0 || room.h < 1.0 { return }
     let area = room.w * room.h
     let items: Vec<Item> = []
@@ -103,7 +103,7 @@ priv fn fill(mut l: Layout, t: bdu.Tree, only: Option<Matches>, place: Place, ro
         }
         add_rest(mut items, place.node, shown.to_u32(), rest)
     }
-    squarify(mut l, t, only, items, sum, room, depth, around)
+    squarify(mut l, t, only, items, sum, room, depth, titles, around)
 }
 
 /// Puts the gathered small items where their combined size belongs in the order.
@@ -121,7 +121,7 @@ priv fn add_rest(mut items: Vec<Item>, dir: bdu.NodeId, skip: u32, rest: Rest) {
 
 /// Squarified treemap (Bruls, Huizing and van Wijk, 2000): fills rows along the shorter side and
 /// ends each row when one more item would make its cells longer and thinner.
-priv fn squarify(mut l: Layout, t: bdu.Tree, only: Option<Matches>, items: [Item], sum: u64, room: Room, depth: u16, around: Option<Kind>) {
+priv fn squarify(mut l: Layout, t: bdu.Tree, only: Option<Matches>, items: [Item], sum: u64, room: Room, depth: u16, titles: u16, around: Option<Kind>) {
     let scale = room.w * room.h / sum.to_f64()
     let left = room
     let i: u64 = 0
@@ -145,7 +145,7 @@ priv fn squarify(mut l: Layout, t: bdu.Tree, only: Option<Matches>, items: [Item
         for k in i..(i + n) {
             let len = items[k].bytes.to_f64() * scale / thick
             let r = if left.w < left.h { Room { x: left.x + along, y: left.y, w: len, h: thick } } else { Room { x: left.x, y: left.y + along, w: thick, h: len } }
-            put(mut l, t, only, items[k], r, depth, around)
+            put(mut l, t, only, items[k], sum, r, depth, titles, around)
             along += len
         }
         left = if left.w < left.h { Room { y: left.y + thick, h: left.h - thick, ..left } } else { Room { x: left.x + thick, w: left.w - thick, ..left } }
@@ -161,7 +161,7 @@ priv fn ratio(side: f64, row: f64, big: f64, small: f64) -> f64 {
     if a > b { a } else { b }
 }
 
-priv fn put(mut l: Layout, t: bdu.Tree, only: Option<Matches>, it: Item, r: Room, depth: u16, around: Option<Kind>) {
+priv fn put(mut l: Layout, t: bdu.Tree, only: Option<Matches>, it: Item, sum: u64, r: Room, depth: u16, titles: u16, around: Option<Kind>) {
     let i = l.cells.len()
     let cell = Cell { x: r.x.to_f32(), y: r.y.to_f32(), w: r.w.to_f32(), h: r.h.to_f32(), node: it.node, skip: it.skip, count: it.count, bytes: it.bytes, depth }
     if it.skip > 0 || it.count > 0 {
@@ -176,13 +176,16 @@ priv fn put(mut l: Layout, t: bdu.Tree, only: Option<Matches>, it: Item, r: Room
             cell.shape = .Folder
             cell.kind = kind_of_most(t, it.node, inside)
         } else {
-            let titled = r.w >= 56.0 && r.h >= 40.0
+            // Titles stop after a few levels, and a folder with a single folder in it shares its
+            // title, so a deep path does not spend the map on its own names.
+            let alone = it.bytes == sum && l.cells.len() > 0 && depth > 0
+            let titled = !alone && titles < 3 && r.w >= 84.0 && r.h >= 52.0
             cell.shape = .Open { titled }
             cell.kind = inside ?? .Other
             l.cells.push(cell)
-            let edge: f64 = if titled { 2.0 } else { 1.0 }
-            let top: f64 = if titled { TITLE_H.to_f64() } else { 1.0 }
-            fill(mut l, t, only, Place { node: it.node }, Room { x: r.x + edge, y: r.y + top, w: r.w - 2.0 * edge, h: r.h - top - edge }, depth + 1, inside)
+            let edge: f64 = if alone { 0.0 } else if titled { 2.0 } else { 0.5 }
+            let top: f64 = if titled { TITLE_H.to_f64() } else { edge }
+            fill(mut l, t, only, Place { node: it.node }, Room { x: r.x + edge, y: r.y + top, w: r.w - 2.0 * edge, h: r.h - top - edge }, depth + 1, if titled { titles + 1 } else { titles }, inside)
             l.cells[i].end = l.cells.len().to_u32()
             return
         }
