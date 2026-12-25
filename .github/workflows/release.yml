@@ -24,7 +24,9 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           brew install --quiet uv
       - name: Test
-        run: for p in core mac app; do blood test $p; done
+        run: |
+          blood pkg fetch
+          for p in core mac app; do blood test $p; done
       - name: Import the certificate
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
