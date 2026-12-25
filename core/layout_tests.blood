@@ -2,14 +2,23 @@ namespace plat.layout_tests
 
 /// A made-up tree of `files` files in folders of `width`, with sizes that fall off like real ones.
 pub fn made_up(files: u64, width: u64) -> bdu.Tree {
-    let t = bdu.Tree.new("/made/up", "up", 1, 0, 0, 0)
-    let sink = bdu.TreeSink.new(bdu.ScanOpts.default())
-    let g = plat.Growing { tree: move t, tickets: [bdu.ROOT_ID] }
+    let g = nothing()
+    plat.grow(mut g, plat.Step { sinks: listings(files, width), tickets: (files / width).to_u32() })
+    let plat.Growing { tree, .. } = move g
+    tree
+}
+
+fn nothing() -> plat.Growing { plat.Growing { tree: bdu.Tree.new("/made/up", "up", 1, 0, 0, 0) } }
+
+/// Its folders' listings, each handed over by itself.
+fn listings(files: u64, width: u64) -> Vec<bdu.TreeSink> {
+    let out: Vec<bdu.TreeSink> = []
     let folders = files / width
     let exts = ["mov", "jpg", "txt", "zip", "rs", "gguf", "dat"]
     let own = bdu.RawDirMeta { own_dsize: 0, own_asize: 0, dev: 1, mtime: 0, read_err: false }
     // Folder k holds folders 8k+1 to 8k+8.
     for f in 0..folders {
+        let sink = bdu.TreeSink.new(bdu.ScanOpts.default())
         let e0 = sink.entries.len()
         let n0 = sink.names.len()
         for k in (8 * f + 1)..(8 * f + 9) {
@@ -27,10 +36,18 @@ pub fn made_up(files: u64, width: u64) -> bdu.Tree {
             sink.names.push_str(name)
         }
         sink.spans.push(bdu.ScannedDirSpan { ticket: f.to_u32(), own, entry_start: e0, entry_len: sink.entries.len() - e0, name_start: n0, name_len: sink.names.len() - n0 })
+        out.push(move sink)
     }
-    plat.grow(mut g, plat.Step { sinks: [move sink], tickets: folders.to_u32() })
-    let plat.Growing { tree, .. } = move g
-    tree
+    out
+}
+
+test "listings that come before the one naming their folder wait for it" {
+    let parts = listings(2000, 10)
+    let g = nothing()
+    while (try parts.pop()).ok() is .Some(sink) { plat.grow(mut g, plat.Step { sinks: [move sink], tickets: 200 }) }
+    assert g.got.early.is_empty()
+    assert plat.tree_tests.sound(g.tree)
+    assert plat.tree_tests.same(g.tree, made_up(2000, 10))
 }
 
 fn near(a: f32, b: f32) -> bool { a - b < 0.02 && b - a < 0.02 }

@@ -235,7 +235,8 @@ fn act(mut s: State, a: Act, mut cmds: ui.Cmds<Msg>) needs { plat.mac.Native, st
         .None => ()
         .ScanFolder => plat.mac.pick_folder()
         .ScanHome => show_root(mut s, bytes_of(s.home))
-        .Rescan => {
+        .Rescan => if !(s.phase is .Refreshing) { if !(s.phase is .Ready) || !catch_up(mut s) { act(mut s, .RescanAll, mut cmds) } }
+        .RescanAll => {
             plat.mac.unwatch()
             if s.phase is .Partial { s.phase = .Filling; s.g = blank(); s.sel = .None; s.place = plat.Place { node: bdu.ROOT_ID }; s.touch() }
             start_scan(mut s)

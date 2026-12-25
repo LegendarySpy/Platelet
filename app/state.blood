@@ -48,6 +48,8 @@ pub enum Phase {
 pub enum Task {
     /// Read folders again, and what is new in them.
     Relist { dirs: Vec<std.bytes.Bytes> }
+    /// Scan folders the tree has only the names of.
+    Fill { dirs: Vec<bdu.NodeId> }
     /// Scan a folder from scratch.
     Rescan { path: std.bytes.Bytes }
     /// Look at a folder's contents before it goes to the Trash.
@@ -112,8 +114,10 @@ pub struct State {
     pub tasks: Vec<Task> = []
     pub task: Option<Task> = .None
     pub side_tree: Option<plat.Growing> = .None
-    /// Folders found by a relist that still need scanning.
-    pub news: Vec<std.bytes.Bytes> = []
+    /// Where the listings of a running `Fill` go.
+    pub filling: plat.Arrivals = plat.Arrivals {}
+    /// Files with several hard links whose other names have been looked for.
+    pub links_known: u64 = 0
     pub changed: Map<Vec<u8>, bool>
     pub missed: bool = false
     pub moved_ns: u64 = 0

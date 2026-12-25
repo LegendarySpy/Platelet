@@ -2,8 +2,22 @@
 /// one of its names, so a folder's children always add up to the folder.
 namespace plat
 
-/// A tree that is still being filled: `tickets[k]` is the folder whose listing carries ticket `k`.
-pub struct Growing { pub tree: bdu.Tree, pub tickets: Vec<bdu.NodeId> }
+/// A tree that is still being filled.
+pub struct Growing { pub tree: bdu.Tree, pub got: Arrivals = Arrivals {} }
+
+/// Where a walk's listings go: `tickets[k]` is the folder whose listing carries ticket `k`, or the
+/// root while that folder is still unknown.
+pub struct Arrivals { pub tickets: Vec<bdu.NodeId> = [bdu.ROOT_ID], pub early: Vec<Early> = [] }
+
+/// Listings for `dirs`, the first with ticket 1.
+pub fn Arrivals.of(dirs: Vec<bdu.NodeId>) -> Arrivals {
+    let a = Arrivals {}
+    for d in dirs { a.tickets.push(d) }
+    a
+}
+
+/// Listings that came before the one naming their folder, which another thread still has.
+pub struct Early { priv sink: bdu.TreeSink, priv spans: Vec<u32> }
 
 @inline pub fn at(id: bdu.NodeId) -> u64 { id.raw.to_u64() }
 @inline pub fn is_link(n: bdu.Node) -> bool { n.flags.has(bdu.FLAG_HARDLINK) }
@@ -109,31 +123,45 @@ priv fn shift(mut t: bdu.Tree, dir: bdu.NodeId, more: Amount, gone: Amount) {
 }
 
 /// Files one step's folders into the tree.
-pub fn grow(mut g: Growing, step: Step) {
+pub fn grow(mut g: Growing, move step: Step) { file(mut g.tree, mut g.got, move step) }
+
+pub fn file(mut t: bdu.Tree, mut got: Arrivals, move step: Step) {
+    let Step { sinks, tickets } = move step
+    let from = move got.early
+    got.early = []
+    for sink in move sinks {
+        let spans = [i.to_u32() for i in 0..sink.spans.len()]
+        from.push(Early { sink: move sink, spans })
+    }
     let spans: Vec<(u32, u32, u32)> = []
     let entries: u64 = 0
     let bytes: u64 = 0
-    for w in 0..step.sinks.len() {
-        entries += step.sinks[w].entries.len()
-        bytes += step.sinks[w].names.len()
-        for s in 0..step.sinks[w].spans.len() { spans.push((step.sinks[w].spans[s].ticket, w.to_u32(), s.to_u32())) }
+    for w in 0..from.len() {
+        entries += from[w].sink.entries.len()
+        bytes += from[w].sink.names.len()
+        for s in from[w].spans { spans.push((from[w].sink.spans[s.to_u64()].ticket, w.to_u32(), s)) }
+        from[w].spans.clear()
     }
     // A folder's ticket is always above its parent's, so in ticket order parents come first.
     spans.sort_by_key(|s: (u32, u32, u32)| -> u32 { s.0 })
-    while g.tickets.len() < step.tickets.to_u64() { g.tickets.push(bdu.ROOT_ID) }
-    g.tree.nodes.reserve(entries)
-    g.tree.children.reserve(entries)
-    g.tree.names.bytes.reserve(bytes)
-    let sums = Vec.filled<bdu.DirAccum>(g.tree.dirs.len(), bdu.DirAccum { dsize: 0, asize: 0, items: 0 })
+    while got.tickets.len() < tickets.to_u64() { got.tickets.push(bdu.ROOT_ID) }
+    t.nodes.reserve(entries)
+    t.children.reserve(entries)
+    t.names.bytes.reserve(bytes)
+    let sums = Vec.filled<bdu.DirAccum>(t.dirs.len(), bdu.DirAccum { dsize: 0, asize: 0, items: 0 })
     for (ticket, w, s) in spans {
-        let sink = step.sinks[w.to_u64()]
+        let dir = got.tickets[ticket.to_u64()]
+        if dir == bdu.ROOT_ID && ticket != 0 { from[w.to_u64()].spans.push(s); continue }
+        if !is_live(t.nodes[at(dir)]) { continue }
+        let sink = from[w.to_u64()].sink
         let sp = sink.spans[s.to_u64()]
-        let before = g.tree.nodes.len()
-        g.tree.apply_packed_span(sp.own, sink.entries.view_of()[sp.entry_start..(sp.entry_start + sp.entry_len)], sink.extras.view_of(),
-            sink.names.view_range(sp.name_start, sp.name_start + sp.name_len), g.tickets[ticket.to_u64()], mut g.tickets, mut sums)
-        for i in before..g.tree.nodes.len() { settle_link(mut g.tree, i) }
+        let before = t.nodes.len()
+        t.apply_packed_span(sp.own, sink.entries.view_of()[sp.entry_start..(sp.entry_start + sp.entry_len)], sink.extras.view_of(),
+            sink.names.view_range(sp.name_start, sp.name_start + sp.name_len), dir, mut got.tickets, mut sums)
+        for i in before..t.nodes.len() { settle_link(mut t, i) }
     }
-    g.tree.rollup_bottom_up(mut sums)
+    t.rollup_bottom_up(mut sums)
+    for e in move from { if !e.spans.is_empty() { got.early.push(move e) } }
 }
 
 /// Shows 0 on every name of an inode except the one its bytes are charged to.

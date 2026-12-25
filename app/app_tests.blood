@@ -263,3 +263,39 @@ test "a zoom keeps the point under the fingers, and ends on going elsewhere" {
         assert here(s) == "$top/a" && s.map.view.zoom == 1.0
     }
 }
+
+test "scanning again reads what changed, and everything only when macOS cannot say" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.mac.Native } {
+        let tmp = std.test.TempDir.with_prefix("plat")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        sh("mkdir '$root/x' && cd '$root/x' && $MAKE")?
+        let top = "$root/x"
+        let s = open(top, "$root/none")
+        send(mut s, .Do(.Rescan))
+        send(mut s, .Do(.Rescan))
+        assert s.phase is .Refreshing
+        assert s.to_scan.is_empty()
+        sh("cd '$top' && head -c 70000 /dev/zero > b/more && mkdir -p new/in/side && head -c 9000 /dev/zero > new/in/side/f && rm a/deep/two.txt && ln a/deep/er/big.mov new/again.mov")?
+        plat.app.take_changes(mut s, s.gen.to_u64(), s.stamp.event + 1, false, true, [plat.app.bytes_of(p) for p in ["$root/x", "$top/b", "$top/a/deep", "$top/new", "$top/new/in"]])
+        assert s.phase is .Ready
+        settle(mut s)
+        assert s.to_scan.is_empty()
+        let fresh = open(top, "$root/none")
+        assert s.g.tree.nodes[0].dsize == fresh.g.tree.nodes[0].dsize
+        assert s.g.tree.dirs[0].items == fresh.g.tree.dirs[0].items
+        assert plat.find(s.g.tree, std.bytes.of_str("$top/new/in/side/f")) is .Some(_)
+
+        send(mut s, .Do(.Rescan))
+        plat.app.take_changes(mut s, s.gen.to_u64(), s.stamp.event + 1, true, true, [])
+        assert s.scanning()
+        settle(mut s)
+        assert s.phase is .Ready
+        s.stamp.journal_lo += 1
+        send(mut s, .Do(.Rescan))
+        assert s.scanning()
+        settle(mut s)
+        send(mut s, .Do(.RescanAll))
+        assert s.scanning()
+    }
+}

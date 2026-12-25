@@ -10,14 +10,14 @@ pub fn scan_past(path: str, skip: Vec<str>, newest: u32) -> bdu.Tree needs { std
     let current = std.sync.Atomic.new<u32>(newest)
     let raw = std.bytes.Bytes.new()
     raw.push_str(path)
-    let _ = jobs.send(plat.Job.Tree { gen: 1, path: raw, skip: skip.clone(), cross: false })
+    let _ = jobs.send(plat.Job.Tree { gen: 1, area: plat.Area { root: raw, skip: skip.clone(), cross: false } })
     let _ = jobs.send(plat.Job.Quit)
     plat.run_scanner(jobs, out, current, -1)
-    let g = plat.Growing { tree: bdu.Tree.new("", "", 0, 0, 0, 0), tickets: [bdu.ROOT_ID] }
+    let g = plat.Growing { tree: bdu.Tree.new("", "", 0, 0, 0, 0) }
     while out.try_recv() is .Ok(f) {
         match move f {
             .Begin { tree, .. } => { g.tree = move tree }
-            .More { step, .. } => plat.grow(mut g, step)
+            .More { step, .. } => plat.grow(mut g, move step)
             _ => ()
         }
     }
@@ -27,14 +27,26 @@ pub fn scan_past(path: str, skip: Vec<str>, newest: u32) -> bdu.Tree needs { std
     tree
 }
 
-pub fn relist(mut t: bdu.Tree, path: str) needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys } {
+pub fn relist(mut t: bdu.Tree, path: str) needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys } { relist_past(mut t, path, []) }
+
+/// Reads one folder again, and everything in what is new there, staying out of `skip`.
+pub fn relist_past(mut t: bdu.Tree, path: str, skip: Vec<str>) needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys } {
     let raw = std.bytes.of_str(path)
     let .Some(id) = plat.find(t, raw) else { return }
-    let l = plat.list_one(plat.Stale { node: id, path: std.bytes.Bytes.from_vec(move raw) })
-    for d in plat.relist(mut t, id, l.sink) {
-        let side = scan(t.path_of(d))
-        plat.graft(mut t, d, side)
-    }
+    let area = plat.Area { root: std.bytes.Bytes.from_vec(std.bytes.of_str(t.root_path)), skip: skip.clone(), cross: false }
+    let got = plat.list_all([plat.Stale { node: id, path: std.bytes.Bytes.from_vec(move raw) }], area)
+    let new = plat.relist(mut t, id, got[0].sink)
+    if new.is_empty() { return }
+    let jobs = std.sync.Channel.new<plat.Job>(0)
+    let out = std.sync.Channel.new<plat.Found>(0)
+    let current = std.sync.Atomic.new<u32>(1)
+    let _ = jobs.send(plat.Job.Fill { gen: 1, area, dirs: [plat.Stale { node: d, path: plat.path_bytes(t, d) } for d in new] })
+    let _ = jobs.send(plat.Job.Quit)
+    plat.run_scanner(jobs, out, current, -1)
+    let into = plat.Arrivals.of(new)
+    while out.try_recv() is .Ok(f) { if move f is .More { step, .. } { plat.file(mut t, mut into, move step) } }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move out)
 }
 
 /// Every live folder is its own size plus its live children, and the counts match a fresh walk.
@@ -130,8 +142,35 @@ test "removing the name that carries a hard link's bytes moves them to another" 
 test "a scan uses few threads on cached folders and more when they wait for the disk" {
     assert plat.next_workers(4, 400, 100, 12) == 4
     assert plat.next_workers(8, 780, 100, 12) == 4
-    assert plat.next_workers(4, 200, 100, 12) == 6
+    assert plat.next_workers(4, 200, 100, 12) == 8
+    assert plat.next_workers(8, 580, 100, 12) == 8
     assert plat.next_workers(4, 40, 100, 12) == 8
     assert plat.next_workers(4, 0, 100, 12) == 8
     assert plat.next_workers(2, 200, 100, 2) == 2
+}
+
+test "new folders are read together, without what is skipped, and match a fresh scan" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+        let tmp = std.test.TempDir.with_prefix("plat")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        put("$root/old.bin", 9000)?
+        let skip: Vec<str> = ["$root/n7/shut", "$root/off"]
+        let t = scan_past(root, skip, 1)
+        std.sys.Fs.make_dir_all("$root/off/far")?
+        put("$root/off/far/away.bin", 70_000)?
+        for i in 0..60 {
+            for d in ["a/b", "c", "shut"] {
+                std.sys.Fs.make_dir_all("$root/n$i/$d")?
+                put("$root/n$i/$d/f.bin", 5000 + i * 900)?
+            }
+            plat.scan_tests.sh("ln '$root/n$i/c/f.bin' '$root/n$i/a/again.bin'")?
+        }
+        relist_past(mut t, root, skip)
+        assert sound(t)
+        assert same(t, scan_past(root, skip, 1))
+        assert plat.find(t, std.bytes.of_str("$root/n6/shut/f.bin")) is .Some(_)
+        assert plat.find(t, std.bytes.of_str("$root/n7/shut/f.bin")) is .None
+        assert plat.find(t, std.bytes.of_str("$root/off/far")) is .None
+    }
 }

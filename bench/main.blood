@@ -19,9 +19,9 @@ pub fn main() -> u8 {
         let out = std.sync.Channel.new<plat.Found>(0)
         let newest = std.sync.Atomic.new<u32>(1)
         let t0 = std.perf.now_ns()
-        let _ = jobs.send(plat.Job.Tree { gen: 1, path, cross: skip.len() > 0, skip })
+        let _ = jobs.send(plat.Job.Tree { gen: 1, area: plat.Area { root: path, cross: skip.len() > 0, skip } })
         let _ = jobs.send(plat.Job.Quit)
-        let g = plat.Growing { tree: bdu.Tree.new("", "", 0, 0, 0, 0), tickets: [bdu.ROOT_ID] }
+        let g = plat.Growing { tree: bdu.Tree.new("", "", 0, 0, 0, 0) }
         let steps: u64 = 0
         let worst: u64 = 0
         let applied: u64 = 0
@@ -32,7 +32,7 @@ pub fn main() -> u8 {
                 let a = std.perf.now_ns()
                 match move f {
                     .Begin { tree, .. } => { g.tree = move tree }
-                    .More { step, .. } => { plat.grow(mut g, step); steps += 1 }
+                    .More { step, .. } => { plat.grow(mut g, move step); steps += 1 }
                     .Done { .. } => break
                     _ => ()
                 }

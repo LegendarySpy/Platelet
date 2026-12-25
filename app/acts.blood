@@ -4,7 +4,7 @@ namespace plat.app
 @derive(Copy, Eq, Show)
 pub enum Act {
     None
-    ScanFolder, ScanHome, Rescan, Stop
+    ScanFolder, ScanHome, Rescan, RescanAll, Stop
     Back, Forward, Up, ZoomIn
     OpenItem, Reveal, QuickLook, GetInfo, CopyFile, CopyPath, RescanFolder, Trash, PutBack
     Find, Isolate, ClearFilters
@@ -17,8 +17,8 @@ pub enum Act {
     Bigger, Smaller, Whole
 }
 
-pub const ACTS: [Act; 47] = [
-    .None, .ScanFolder, .ScanHome, .Rescan, .Stop, .Back, .Forward, .Up, .ZoomIn, .OpenItem, .Reveal, .QuickLook, .GetInfo, .CopyFile, .CopyPath
+pub const ACTS: [Act; 48] = [
+    .None, .ScanFolder, .ScanHome, .Rescan, .RescanAll, .Stop, .Back, .Forward, .Up, .ZoomIn, .OpenItem, .Reveal, .QuickLook, .GetInfo, .CopyFile, .CopyPath
     .RescanFolder, .Trash, .PutBack, .Find, .Isolate, .ClearFilters, .ShowSide, .ShowInfo, .ShowLegend, .ByKind, .ByFolder, .ByAge, .ByGuard
     .Snapshots, .DiskUtility, .TimeMachine, .KeepIndex, .ForgetIndex, .AllSizes, .Over10M, .Over100M, .Over1G, .Under1M, .AnyAge, .ThisWeek, .ThisMonth, .ThisYear, .OverYear, .Settings, .Bigger, .Smaller, .Whole
 ]
@@ -40,7 +40,7 @@ pub fn State.can(s: State, a: Act) -> bool {
         .None => false
         .ScanFolder | .ScanHome | .ShowSide | .KeepIndex | .Snapshots | .DiskUtility | .TimeMachine | .Settings | .ForgetIndex => true
         .Find => !(s.phase is .Empty)
-        .Rescan => !s.scanning() && !(s.phase is .Empty)
+        .Rescan | .RescanAll => !s.scanning() && !(s.phase is .Empty)
         .Stop => s.scanning()
         .Back => s.back.len() > 0 || s.page is .Storage
         .Forward => s.ahead.len() > 0 && map
@@ -104,6 +104,7 @@ pub fn menu_bar() -> str {
     line(mut m, .ScanFolder, "Scan Folder\u{2026}", "@$$o")
     line(mut m, .ScanHome, "Scan Home Folder", "@$$h")
     line(mut m, .Rescan, "Scan Again", "@$$r")
+    line(mut m, .RescanAll, "Scan Everything Again", "@~$$r")
     line(mut m, .Stop, "Stop Scan", "@.")
     mark(mut m, "-")
     line(mut m, .OpenItem, "Open", "@o")

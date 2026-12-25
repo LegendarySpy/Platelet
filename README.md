@@ -56,9 +56,10 @@ Compared with Disk Inventory X 1.3 on the same Apple Silicon Mac (macOS 27.3), t
 
 | | Platelet | Disk Inventory X |
 |---|---|---|
-| Scan 379,759 items (35 GB) | 0.6 to 1.2 s | 13.1 to 15.5 s |
-| Scan 1,000,101 items | 4.2 to 5.5 s | 48.5 to 49.3 s |
+| Scan about 385,000 items (35 GB) | 0.7 to 1.4 s | 13.1 to 15.5 s |
+| Scan 1,000,101 items | 1.3 to 2.3 s | 48.5 to 49.3 s |
 | Memory with 1,000,101 items, after a scan | 187 to 202 MB | 1,602 MB |
+| Scan again, few changes | under 0.25 s | reads everything |
 | Reopen 1,000,101 items | 0.3 s | scans again |
 | App size | 2.6 MB | 14 MB |
 
@@ -69,7 +70,7 @@ Against the goals set for the first version:
 | | Goal | Measured |
 |---|---|---|
 | App size | under 10 MB | 2.6 MB |
-| Scan a million items, warm | under 5 s | 2.2 s with the folder cached, up to 5.5 s when macOS has dropped part of it |
+| Scan a million items, warm | under 5 s | 1.3 to 2.3 s |
 | Reopen a million items | under 0.5 s | 0.28 to 0.32 s |
 | Animation | up to 120 fps | 8.3 ms a frame at the median, 107 fps on average |
 | Processor use when idle | near zero | none measurable in 15 s |
@@ -78,9 +79,14 @@ Against the goals set for the first version:
 
 The memory goals are missed. Blood's smallest example window takes 32 MB by itself, and the buffers of a Retina window this size take 28 MB or more on top, growing with the window. After a scan, the rest is buffers the scanner's threads keep.
 
-Nearly all of a scan is macOS reading folders. Four threads do that fastest when the folders are cached, and up to eight when they have to wait for the disk, so Platelet watches how busy its threads are and adjusts ten times a second. A bare C program that only lists the same million items was no faster when run right alongside.
+Nearly all of a scan is macOS reading folders, so what counts is keeping it busy. The threads never stop for each other or for the window: each hands over what it has found every tenth of a second and goes on. Four threads are fastest when the folders are in memory, and eight when they have to come from the disk, so Platelet watches how busy its threads are and picks one or the other.
 
-A whole startup disk of 8 million items took 42 s and 753 MB, and reopened in under 2 s.
+| | Platelet | A bare C program that only lists |
+|---|---|---|
+| Home folder, 4,056,000 items | 13.9 to 14.4 s | 15.5 to 18.8 s |
+| Startup disk, 6,682,000 items | 22.8 to 22.9 s | |
+
+Scan Again reads only the folders macOS says have changed. In that home folder it took 0.01 to 0.1 s with next to nothing changed. When macOS cannot say, or more than 20,000 folders changed, everything is read. Scan Everything Again always does that.
 
 To measure again: `tools/million.py FOLDER`, `blood build plat.bench.main -o build/bench`, `build/bench FOLDER`.
 

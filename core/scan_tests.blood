@@ -1,7 +1,7 @@
 /// Folders that trip scanners up, made with the system's own tools.
 namespace plat.scan_tests
 
-fn sh(line: str) needs { std.sys.Process } fails { std.sys.IoError } {
+pub fn sh(line: str) needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command("/bin/sh")
     std.sys.arg(mut cmd, "-c")
     std.sys.arg(mut cmd, line)
