@@ -1,10 +1,15 @@
-# Platelet
+<h1 align="center">Platelet</h1>
+<p align="center"><img src="docs/icon.png" width="128" alt=""></p>
 
 A super fast map of what's taking up space on your Mac, written in [Blood](https://github.com/anomalyco/blood).
 
 ![Platelet](docs/map.png)
 
 Bigger files get bigger boxes. Find something you don't need and drag it to the Trash.
+
+**[Download Platelet](https://github.com/LegendarySpy/Platelet/releases/latest)** for Apple Silicon Macs on macOS 15 or later.
+
+Give it Full Disk Access in System Settings if you want it to see everything.
 
 ## Speed
 
@@ -24,7 +29,7 @@ You need an Apple Silicon Mac on macOS 15 or later, the Xcode command line tools
 tools/build.sh
 ```
 
-The app ends up in `build/Platelet.app`. Give it Full Disk Access in System Settings if you want it to see everything.
+The app ends up in `build/Platelet.app`.
 
 ## License
 
