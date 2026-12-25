@@ -7,6 +7,26 @@ const STEP_NS: u64 = 100_000_000u64
 /// Descriptors the window and its system frameworks keep for themselves.
 const FD_RESERVE: u64 = 256u64
 
+/// Four threads get the most out of cached folders. With more, macOS spends its time on its own
+/// locks: twelve take two and a half times as long.
+const FEWEST_WORKERS: u64 = 4
+const MOST_WORKERS: u64 = 8
+/// Processors worth keeping busy when threads wait for the disk.
+const BUSY: u64 = 3
+
+/// How many threads the next step gets, when `workers` used `cpu` of the last one's `wall`: more
+/// only when they were waiting for the disk.
+pub fn next_workers(workers: u64, cpu: u64, wall: u64, cores: u64) -> u64 {
+    let most = if cores < MOST_WORKERS { cores } else { MOST_WORKERS }
+    if cpu == 0 { return most }
+    let want = (BUSY * workers * wall + cpu / 2) / cpu
+    let some = if want < FEWEST_WORKERS { FEWEST_WORKERS } else { want }
+    if some > most { most } else { some }
+}
+
+/// Processor time the app has used.
+priv fn cpu_ns() -> u64 needs { std.os.Libc } { provide { std.sys.HostTelemetry.Live } { std.sys.HostTelemetry.sample().proc_cpu_ns } }
+
 pub enum Job {
     /// Walk everything below `path`.
     Tree { gen: u32, path: std.bytes.Bytes, skip: Vec<str>, cross: bool }
@@ -50,17 +70,17 @@ priv fn skip_globs(root: str, skip: Vec<str>) -> Vec<walk.Glob> {
 priv struct WorkerOut { priv sink: bdu.TreeSink, priv left: Vec<walk.DirJob> }
 
 /// Walks for up to `STEP_NS`, or to the end.
-priv fn step(mut sc: bdu.Scanner, plan: walk.FdPlan) -> Step needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys } {
+priv fn step(mut sc: bdu.Scanner, plan: walk.FdPlan, workers: u64) -> Step needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys } {
     let sinks: Vec<bdu.TreeSink> = []
     let deadline = std.perf.now_ns() + STEP_NS
-    let quiet = bdu.SlowProgress.new(plan.workers, 0u64, 0u64, false)
+    let quiet = bdu.SlowProgress.new(workers, 0u64, 0u64, false)
     let root_dev = sc.root_dev
     let opts = sc.opts.clone_opts()
     opts.stat_workers = 1u64
     while !sc.pending.is_empty() && std.perf.now_ns() < deadline {
-        // A lone directory is read on every core at once; it may be one huge flat folder.
+        // A lone directory is read by all the threads at once; it may be one huge flat folder.
         let wide = sc.opts.clone_opts()
-        wide.stat_workers = plan.workers
+        wide.stat_workers = workers
         let first = bdu.TreeSink.new(sc.opts.clone_opts())
         let ws = bdu.WorkerScratch.new()
         bdu.peel_root_chain_into<bdu.TreeSink, bdu.NoOpenHook>(wide, root_dev, deadline, quiet, bdu.NoOpenHook {}, mut sc.pending, mut sc.next_ticket, mut ws, mut first)
@@ -68,8 +88,8 @@ priv fn step(mut sc: bdu.Scanner, plan: walk.FdPlan) -> Step needs { std.tasks.T
         if sc.pending.is_empty() { break }
         let seeds = move sc.pending
         sc.pending = []
-        let sh = walk.StealShared.new(mut seeds, sc.next_ticket, plan.workers, deadline)
-        let outs = std.tasks.run_workers<WorkerOut>(plan.workers, |k: u64| -> WorkerOut {
+        let sh = walk.StealShared.new(mut seeds, sc.next_ticket, workers, deadline)
+        let outs = std.tasks.run_workers<WorkerOut>(workers, |k: u64| -> WorkerOut {
             let (sink, left) = bdu.run_walk_worker<bdu.TreeSink>(k, opts, root_dev, plan.pin_budget, sh, quiet, move bdu.TreeSink.new(opts.clone_opts()))
             WorkerOut { sink, left }
         })
@@ -126,8 +146,12 @@ pub fn run_scanner(jobs: std.sync.Channel<Job>, out: std.sync.Channel<Found>, ne
                 let (tree, sc) = bdu.Scanner.start_bytes(path.view_of(), move opts)
                 let _ = out.send(Found.Begin { gen, tree })
                 wake(wake_fd)
+                let workers = next_workers(1, 1, 1, plan.workers)
                 while !sc.pending.is_empty() && newest.load(std.sync.Ordering.Acquire) == gen {
-                    let s = step(mut sc, plan)
+                    let wall = std.perf.now_ns()
+                    let cpu = cpu_ns()
+                    let s = step(mut sc, plan, workers)
+                    workers = next_workers(workers, cpu_ns() - cpu, std.perf.now_ns() - wall, plan.workers)
                     let _ = out.send(Found.More { gen, step: s })
                     wake(wake_fd)
                 }

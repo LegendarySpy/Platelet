@@ -23,7 +23,7 @@ You need an Apple Silicon Mac with macOS 15 or later, the Xcode command line too
 
 ```sh
 tools/build.sh               # makes build/Platelet.app
-blood test core              # 25 tests
+blood test core              # 26 tests
 blood test mac               # 6 tests
 blood test app               # 9 tests
 ```
@@ -52,12 +52,12 @@ Platelet only ever moves things to the Trash, through macOS. It never deletes, e
 
 ## Speed
 
-Compared with Disk Inventory X 1.3 on the same Apple Silicon Mac (macOS 27.3), with the file system's cache warm. Disk Inventory X times are its own log's "loading time"; it is an Intel app, so it runs through Rosetta.
+Compared with Disk Inventory X 1.3 on the same Apple Silicon Mac (macOS 27.3), taking turns, after both had read the folder before. Disk Inventory X times are its own log's "loading time"; it is an Intel app, so it runs through Rosetta.
 
 | | Platelet | Disk Inventory X |
 |---|---|---|
-| Scan 379,448 items (35 GB) | 0.8 to 1.2 s | 11.0 to 15.6 s |
-| Scan 1,000,101 items | 3.6 to 4.1 s | 40.5 s |
+| Scan 379,759 items (35 GB) | 0.6 to 1.2 s | 13.1 to 15.5 s |
+| Scan 1,000,101 items | 4.2 to 5.5 s | 48.5 to 49.3 s |
 | Memory with 1,000,101 items, after a scan | 187 to 202 MB | 1,602 MB |
 | Reopen 1,000,101 items | 0.3 s | scans again |
 | App size | 2.6 MB | 14 MB |
@@ -69,7 +69,7 @@ Against the goals set for the first version:
 | | Goal | Measured |
 |---|---|---|
 | App size | under 10 MB | 2.6 MB |
-| Scan a million items, warm | under 5 s | 3.6 to 4.1 s |
+| Scan a million items, warm | under 5 s | 2.2 s with the folder cached, up to 5.5 s when macOS has dropped part of it |
 | Reopen a million items | under 0.5 s | 0.28 to 0.32 s |
 | Animation | up to 120 fps | 8.3 ms a frame at the median, 107 fps on average |
 | Processor use when idle | near zero | none measurable in 15 s |
@@ -77,6 +77,8 @@ Against the goals set for the first version:
 | Memory before a scan | under 30 MB | **about 75 MB** |
 
 The memory goals are missed. Blood's smallest example window takes 32 MB by itself, and the buffers of a Retina window this size take 28 MB or more on top, growing with the window. After a scan, the rest is buffers the scanner's threads keep.
+
+Nearly all of a scan is macOS reading folders. Four threads do that fastest when the folders are cached, and up to eight when they have to wait for the disk, so Platelet watches how busy its threads are and adjusts ten times a second. A bare C program that only lists the same million items was no faster when run right alongside.
 
 A whole startup disk of 8 million items took 42 s and 753 MB, and reopened in under 2 s.
 

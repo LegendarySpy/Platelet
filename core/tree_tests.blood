@@ -126,3 +126,12 @@ test "removing the name that carries a hard link's bytes moves them to another" 
         assert t.nodes[0].asize == whole - 40_000
     }
 }
+
+test "a scan uses few threads on cached folders and more when they wait for the disk" {
+    assert plat.next_workers(4, 400, 100, 12) == 4
+    assert plat.next_workers(8, 780, 100, 12) == 4
+    assert plat.next_workers(4, 200, 100, 12) == 6
+    assert plat.next_workers(4, 40, 100, 12) == 8
+    assert plat.next_workers(4, 0, 100, 12) == 8
+    assert plat.next_workers(2, 200, 100, 2) == 2
+}
