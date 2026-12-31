@@ -197,7 +197,7 @@ fn happened(mut s: State, move e: plat.system.Event, mut cmds: ui.Cmds<Msg>) nee
         .SmartZoom { x, y } => if cell_at(s, x, y) is .Some(_) { zoom_toward(mut s, x, y) } else { up(mut s) }
         .DragEnded { trash } => if trash { trash_picked(mut s) }
         .Changed { token, event, lost, caught_up, paths } => take_changes(mut s, token, event, lost, caught_up, paths)
-        .Look(l) => { s.system = l; s.look = Look.of(l.dark, l.contrast) }
+        .Look(l) => { s.system = l; s.look = Look.of(l.dark, l.contrast, l.square) }
         .Picked(path) => show_root(mut s, path)
         .Answer { token, yes } => if token == s.ask_id && token > 0 {
             let a = move s.ask

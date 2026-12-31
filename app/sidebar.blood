@@ -59,7 +59,7 @@ fn rows(s: State, mut v: ui.View<Msg>) {
         if all > room {
             let h = room * room / all
             let bar = if h < 28.0 { 28.0 } else { h }
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: s.side_w - 9.0, y: s.scroll / (all - room) * (room - bar - 4.0) + 2.0, w: 5.0, h: bar }, fill: s.look.text.scale_alpha(0.22), radius: 2.5 })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: s.side_w - 9.0, y: s.scroll / (all - room) * (room - bar - 4.0) + 2.0, w: 5.0, h: bar }, fill: s.look.text.scale_alpha(0.22), radius: s.look.radius(2.5) })
         }
     }
 }
@@ -78,7 +78,7 @@ fn row(s: State, mut v: ui.View<Msg>, i: u64, h: f32) {
     let bg: Option<ui.Color> = if chosen { .Some(if strong_pick { s.look.accent } else { s.look.picked }) } else { .None }
     let ink = if strong_pick { s.look.on_accent } else { s.look.text }
     let quiet = if strong_pick { s.look.on_accent.with_alpha(0.8) } else { s.look.second }
-    let style = v.style(ui.Style { bg, radius: 5.0, clip_children: h < ROW_H })
+    let style = v.style(ui.Style { bg, radius: s.look.radius(5.0), clip_children: h < ROW_H })
     v.row_ix(i, ui.Box { h: .Fixed(h), align: .End, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
         v.row("line", ui.Box { h: .Fixed(ROW_H), align: .Center, gap: 5.0, style }) { mut v =>
             match r {
@@ -100,7 +100,7 @@ fn row(s: State, mut v: ui.View<Msg>, i: u64, h: f32) {
                     let step = indent(depth)
                     v.spacer("in", .Fixed(step), .Fixed(1.0))
                     if folder {
-                        symbol_button(mut v, "turn", if open { "chevron.down" } else { "chevron.right" }, if open { "Collapse" } else { "Expand" }, SymbolLook { w: 14.0, h: ROW_H, pt: 8.5, ink: quiet, hover: .None }, .Turn { ix: i.to_u32() })
+                        symbol_button(mut v, "turn", if open { "chevron.down" } else { "chevron.right" }, if open { "Collapse" } else { "Expand" }, SymbolLook { radius: s.look.radius(6.0), w: 14.0, h: ROW_H, pt: 8.5, ink: quiet, hover: .None }, .Turn { ix: i.to_u32() })
                     } else { v.spacer("turn", .Fixed(14.0), .Fixed(1.0)) }
                     picture(s, mut v, "icon", text_of(s.path_of(node)), is_folder(t, node), 16.0)
                     let size = plat.size_text(n.dsize)

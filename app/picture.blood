@@ -21,7 +21,7 @@ pub fn main() -> u8 {
         s.keep_index = false
         s.win = ui.WindowInfo { w: size(args[2]), h: size(args[3]), scale: 2.0, focused: true }
         s.system.dark = has(args, "dark")
-        s.look = plat.app.Look.of(s.system.dark, has(args, "contrast"))
+        s.look = plat.app.Look.of(s.system.dark, has(args, "contrast"), s.system.square)
         s.look.side = s.look.bar
         s.side_on = !has(args, "noside")
         s.info_on = has(args, "info")

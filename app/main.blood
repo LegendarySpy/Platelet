@@ -7,7 +7,7 @@ pub fn fresh_state(live: bool, home: str, support: str, wake_fd: i32) -> State n
     State {
         wake_fd, live, home: home.clone(), support: support.clone()
         now: seconds(wall), zone: try { std.sys.Clock.zone_offset(wall)? } catch { _ => 0 }
-        system, look: Look.of(system.dark, system.contrast), volumes: plat.system.volumes()
+        system, look: Look.of(system.dark, system.contrast, system.square), volumes: plat.system.volumes()
         g: blank(), root: std.bytes.Bytes.new(), stamp: plat.Stamp {}, begun: plat.Stamp {}
         changed: Map.new<Vec<u8>, bool>(), open: Map.new<u32, bool>(), icons: Map.new<str, ui.ImageId>(), map: Treemap.empty(), query: plat.Query {}
     }

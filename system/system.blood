@@ -71,7 +71,13 @@ pub enum Event {
 
 /// How the system wants the app to look.
 @derive(Copy, Eq, Show)
-pub struct Look { pub dark: bool, pub still: bool, pub contrast: bool }
+pub struct Look {
+    pub dark: bool
+    pub still: bool
+    pub contrast: bool
+    /// Windows 10 draws windows and controls with square corners.
+    pub square: bool
+}
 
 /// A mounted volume, sizes in bytes. `reclaimable` counts what macOS says it can clear by itself.
 pub struct Volume {
@@ -190,7 +196,7 @@ pub fn next() -> Option<Event> needs { Native } {
     }
 }
 
-fn look_of(bits: i64) -> Look { Look { dark: bits & 1 != 0, still: bits & 2 != 0, contrast: bits & 4 != 0 } }
+fn look_of(bits: i64) -> Look { Look { dark: bits & 1 != 0, still: bits & 2 != 0, contrast: bits & 4 != 0, square: bits & 8 != 0 } }
 
 pub fn look() -> Look needs { Native } { look_of(Native.look()) }
 

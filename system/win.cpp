@@ -214,6 +214,17 @@ void plat_text(uint8_t *out, size_t cap) {
 
 static double scale() { return g_window ? GetDpiForWindow(g_window) / 96.0 : 1.0; }
 
+// Corners are square before Windows 11.
+static bool square(void) {
+    static const bool is = [] {
+        OSVERSIONINFOW v = {};
+        v.dwOSVersionInfoSize = sizeof v;
+        auto ask = (LONG(WINAPI *)(OSVERSIONINFOW *))(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+        return ask && !ask(&v) && v.dwBuildNumber < 22000;
+    }();
+    return is;
+}
+
 static int64_t look(void) {
     DWORD light = 1, size = sizeof light;
     RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size);
@@ -222,7 +233,15 @@ static int64_t look(void) {
     HIGHCONTRASTW contrast = {};
     contrast.cbSize = sizeof contrast;
     SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof contrast, &contrast, 0);
-    return (light ? 0 : 1) | (moving ? 0 : 2) | (contrast.dwFlags & HCF_HIGHCONTRASTON ? 4 : 0);
+    return (light ? 0 : 1) | (moving ? 0 : 2) | (contrast.dwFlags & HCF_HIGHCONTRASTON ? 4 : 0) | (square() ? 8 : 0);
+}
+
+// Windows 10's themes cut a window that draws its own title bar to the round shape of an older
+// Windows, which also takes away its border and shadow.
+static void keep_square(HWND w) {
+    HRGN cut = CreateRectRgn(0, 0, 0, 0);
+    if (GetWindowRgn(w, cut) != ERROR) SetWindowRgn(w, nullptr, TRUE);
+    DeleteObject(cut);
 }
 
 static LRESULT CALLBACK on_message(HWND w, UINT m, WPARAM a, LPARAM b) {
@@ -243,7 +262,9 @@ static LRESULT CALLBACK on_message(HWND w, UINT m, WPARAM a, LPARAM b) {
         post_event({EV_LOOK, look()});
         break;
     }
-    return CallWindowProcW(g_toolkit, w, m, a, b);
+    LRESULT r = CallWindowProcW(g_toolkit, w, m, a, b);
+    if (square() && (m == WM_WINDOWPOSCHANGED || m == WM_THEMECHANGED || m == WM_NCACTIVATE)) keep_square(w);
+    return r;
 }
 
 // The toolkit lost the mouse to a menu or a drag; it still needs the button to come up.
@@ -284,6 +305,11 @@ bool plat_adopt(const uint8_t *, size_t) {
     if (!g_window) return false;
     OleInitialize(nullptr);
     g_toolkit = (WNDPROC)SetWindowLongPtrW(g_window, GWLP_WNDPROC, (LONG_PTR)on_message);
+    if (square()) {
+        DWORD on = DWMNCRP_ENABLED;
+        DwmSetWindowAttribute(g_window, DWMWA_NCRENDERING_POLICY, &on, sizeof on);
+        keep_square(g_window);
+    }
     restore_place();
     // Menus follow the dark setting only for apps that ask, by a number uxtheme has no name for.
     if (HMODULE theme = LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {

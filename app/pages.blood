@@ -4,7 +4,7 @@ namespace plat.app
 /// A push button.
 fn button(s: State, mut v: ui.View<Msg>, key: str, text: str, main: bool, move msg: Msg) {
     let style = v.style(ui.Style {
-        radius: 6.0, pad: ui.Insets.xy(12.0, 0.0)
+        radius: s.look.radius(6.0), pad: ui.Insets.xy(12.0, 0.0)
         bg: .Some(if main { s.look.accent } else { s.look.press }), hover_opacity: .Some(0.88), pressed_opacity: .Some(0.7)
     })
     v.row(key, ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style }) { mut v =>
@@ -38,8 +38,8 @@ pub fn start(s: State, mut v: ui.View<Msg>) {
 }
 
 fn meter(s: State, mut v: ui.View<Msg>, part: f32) {
-    v.row("meter", ui.Box { h: .Fixed(4.0), style: v.style(ui.Style { radius: 2.0, bg: .Some(s.look.press), clip_children: true }) }) { mut v =>
-        v.rect("used", ui.Box { w: .Fixed(260.0 * part), h: .Fill, style: v.style(ui.Style { bg: .Some(s.look.accent), radius: 2.0 }) })
+    v.row("meter", ui.Box { h: .Fixed(4.0), style: v.style(ui.Style { radius: s.look.radius(2.0), bg: .Some(s.look.press), clip_children: true }) }) { mut v =>
+        v.rect("used", ui.Box { w: .Fixed(260.0 * part), h: .Fill, style: v.style(ui.Style { bg: .Some(s.look.accent), radius: s.look.radius(2.0) }) })
     }
 }
 
