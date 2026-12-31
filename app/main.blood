@@ -16,7 +16,7 @@ pub fn fresh_state(live: bool, home: str, support: str, wake_fd: i32) -> State n
 fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window_with(ui.app.MAIN, "Platelet", ui.app.WindowSpec {
         kind: .Standard {
-            initial_size: ui.app.Size { w: s.win.w, h: s.win.h }, min: .Some(ui.app.Size { w: 760.0, h: 460.0 })
+            initial_size: ui.Size { w: s.win.w, h: s.win.h }, min: .Some(ui.Size { w: 760.0, h: 460.0 })
             toolbar: .Unified { sidebar_w: if s.side_on { s.side_w } else { 0.0 } }
         }
         theme: if s.system.dark { .Dark } else { .Light }

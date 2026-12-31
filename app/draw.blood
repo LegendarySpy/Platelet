@@ -131,9 +131,9 @@ fn search_field(s: State, mut v: ui.View<Msg>) {
 // The map
 
 fn treemap(s: State, area: ui.Rect, mut v: ui.View<Msg>) {
-    let moving = v.spring("zoom", s.map.zoom.to_f32(), ui.motion.SNAP)
+    let moving = v.spring("zoom", s.map.zoom.to_f32(), motion.SNAP)
     let t = 1.0 - (s.map.zoom.to_f32() - moving)
-    let gliding = 1.0 - (s.map.slide.to_f32() - v.spring("slide", s.map.slide.to_f32(), ui.motion.SNAP))
+    let gliding = 1.0 - (s.map.slide.to_f32() - v.spring("slide", s.map.slide.to_f32(), motion.SNAP))
     let zooming = t < 0.995 && t >= 0.0 && s.map.before.len() > 0
     v.stack("map", ui.Box { w: .Fixed(area.w), h: .Fixed(area.h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         if zooming {
