@@ -1,14 +1,14 @@
 name: Release
 
-# Push a tag like v1.0 to publish a signed and notarized Platelet.dmg. Running it by hand only
-# builds one, to download from the run.
+# Push a tag like v1.0 to publish a signed and notarized Platelet.dmg, and Platelet.exe. Running it by
+# hand only builds them, to download from the run.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   dmg:
@@ -26,7 +26,7 @@ jobs:
       - name: Test
         run: |
           blood pkg fetch
-          for p in core mac app; do blood test $p; done
+          for p in core system app; do blood test $p; done
       - name: Import the certificate
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -56,10 +56,62 @@ jobs:
         with:
           name: Platelet
           path: build/Platelet.dmg
-      - name: Publish
+      - name: Check the notarization
         if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
+        run: xcrun stapler validate build/Platelet.dmg
+
+  exe:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
         run: |
-          xcrun stapler validate build/Platelet.dmg
-          gh release create "$GITHUB_REF_NAME" build/Platelet.dmg --title "Platelet ${GITHUB_REF_NAME#v}" --generate-notes
+          version=$(sed -n 's/.*toolchain: "\(.*\)".*/\1/p' workspace.blood)
+          cd "$RUNNER_TEMP"
+          zip="blood-$version-windows-x86_64.zip"
+          for f in "$zip" SHA256SUMS.txt; do curl -fsSLO "https://github.com/anomalyco/blood/releases/download/v$version/$f"; done
+          grep " \*\?$zip\$" SHA256SUMS.txt | sha256sum -c -
+          7z x -y -oblood "$zip" > /dev/null
+          cygpath -w "$(dirname "$(find "$PWD/blood" -name blood.exe | head -1)")" >> "$GITHUB_PATH"
+      - name: Find the Windows SDK
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" > nul && set" | ForEach-Object {
+            if ($_ -match '^(INCLUDE|LIB)=') { $_ >> $env:GITHUB_ENV }
+          }
+          "$env:ProgramFiles\LLVM\bin" >> $env:GITHUB_PATH
+      - name: Test
+        run: |
+          blood pkg fetch
+          for p in core system app; do blood test $p; done
+      - name: Build
+        run: |
+          case "$GITHUB_REF" in refs/tags/v*)
+              v="${GITHUB_REF_NAME#v}"
+              case "$v" in *.*.*) ;; *) v="$v.0" ;; esac
+              sed -i "s/version: \".*\"/version: \"$v\"/" app/package.blood ;;
+          esac
+          blood build plat.app.main -o build/Platelet.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Platelet-windows
+          path: build/Platelet.exe
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [dmg, exe]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" Platelet.dmg Platelet.exe --repo "$GITHUB_REPOSITORY" --title "Platelet ${GITHUB_REF_NAME#v}" --generate-notes
