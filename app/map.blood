@@ -4,9 +4,6 @@ namespace plat.app
 
 pub struct Label { pub at: ui.Rect, pub text: str, pub font: ui.Font, pub color: ui.Color }
 
-@derive(Copy)
-pub struct Grip { pub x: f32, pub y: f32, pub moving: bool = false, pub was: Option<plat.Place> }
-
 /// What the map draws and what it was made from.
 pub struct Treemap {
     pub lay: plat.Layout

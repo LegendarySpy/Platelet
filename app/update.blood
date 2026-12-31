@@ -66,23 +66,19 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { plat.
         .PressMap { cell, clicks, x, y } => {
             s.held = .Some((x, y))
             s.finding = false
-            let was = s.sel
             press(mut s, cell)
-            // In a zoomed map a mouse moves the map, and only what is already selected is dragged out.
-            if plat.WINDOWS && s.map.view.zoom > 1.0 && (s.sel is .None || s.sel != was) { s.held = .None; s.grip = .Some(Grip { x, y, was }) }
             if clicks == 2 { double(mut s) ; rearrange = true }
             relist = true
         }
         .DragItem => { s.held = .None; drag(s); return }
-        .GripMap { x, y } => { if s.map.view.zoom > 1.0 { s.grip = .Some(Grip { x, y, was: s.sel }) }; return }
+        .GripMap { x, y } => { if s.map.view.zoom > 1.0 { s.grip = .Some((x, y)) }; return }
         .MoveMap { x, y } => {
-            let .Some(g) = s.grip else { return }
-            if !g.moving && (x - g.x) * (x - g.x) + (y - g.y) * (y - g.y) <= 16.0 { return }
-            if !g.moving && s.sel != g.was { select(mut s, g.was); relist = true }
+            let .Some((gx, gy)) = s.grip else { return }
             s.map.aim = .None
-            pan(mut s, g.x - x, g.y - y)
+            pan(mut s, gx - x, gy - y)
             point_at(mut s, x, y)
-            s.grip = .Some(Grip { x, y, moving: true, ..g })
+            s.grip = .Some((x, y))
+            return
         }
         .Spin { dx, dy, mods, x, y } => { spin(mut s, dx, dy, mods, x, y); return }
         .Magnify { by, x, y } => { s.map.aim = .None; magnify(mut s, factor(by), x, y); point_at(mut s, x, y); return }

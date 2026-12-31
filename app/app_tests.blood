@@ -232,7 +232,7 @@ test "a long name breaks where it reads best" {
     assert e.len() > 3 && "$e$f" == "Abcdefghijklmnop"
 }
 
-test "a mouse wheel zooms, dragging moves the zoomed map, and neither changes what is selected" {
+test "a mouse wheel zooms, the middle button moves the zoomed map, and neither changes what is selected" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders, plat.system.Native } {
         let tmp = std.test.TempDir.with_prefix("plat")?
         defer std.test.TempDir.close_quiet(move tmp)
@@ -247,27 +247,12 @@ test "a mouse wheel zooms, dragging moves the zoomed map, and neither changes wh
         assert s.map.view.zoom > 2.1 && s.map.view.zoom < 2.3 && s.map.aim is .None
         let (vx, vy) = (s.map.view.x, s.map.view.y)
         send(mut s, .GripMap { x, y })
-        send(mut s, .MoveMap { x: x + 2.0, y })
-        assert s.map.view.x == vx
         send(mut s, .MoveMap { x: x - 20.0, y: y - 10.0 })
         assert s.map.view.x == vx + 20.0 && s.map.view.y == vy + 10.0
         send(mut s, .LetGo)
         send(mut s, .MoveMap { x, y })
         assert s.map.view.x == vx + 20.0
         assert chosen(s) == "$top/b/three.zip"
-        if plat.WINDOWS {
-            // Pressing selects at once, and turning into a drag takes that back.
-            let cell = s.map.lay.hit(x, y).get()?.to_u32()
-            send(mut s, .PressMap { cell: .Some(cell), clicks: 1, x, y })
-            assert s.held is .None && chosen(s) != "$top/b/three.zip"
-            send(mut s, .MoveMap { x: x + 9.0, y })
-            assert chosen(s) == "$top/b/three.zip"
-            send(mut s, .LetGo)
-            send(mut s, .PressMap { cell: .Some(cell), clicks: 1, x, y })
-            send(mut s, .LetGo)
-            send(mut s, .PressMap { cell: .Some(cell), clicks: 1, x, y })
-            assert s.held is .Some(_) && s.grip is .None
-        }
         for _ in 0..9 { send(mut s, .Spin { dx: 0.0, dy: 100.0, mods: ui.Mods {}, x, y }) }
         for _ in 0..80u64 { send(mut s, .Zoom) }
         assert s.map.view.zoom == 1.0
