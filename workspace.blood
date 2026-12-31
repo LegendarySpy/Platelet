@@ -1,5 +1,5 @@
 Workspace {
-    members: ["core", "mac", "app", "bench"]
+    members: ["core", "system", "app", "bench"]
     toolchain: "0.0.28"
     grants: [
         Grant { via: ["bdu", "terminal"], source: .Git { url: "https://github.com/anomalyco/blood.git", path: "pkg/terminal" }, caps: [.Env, .Tty], allow_ffi: true }

@@ -5,28 +5,28 @@ namespace plat.app
 const MANY: u64 = 20_000
 const SAVE_STEP: u64 = 60_000
 
-fn stamp_now(s: State) -> plat.Stamp needs { plat.mac.Native } {
-    let (event, hi, lo) = plat.mac.journal(s.root.view_of())
+fn stamp_now(s: State) -> plat.Stamp needs { plat.system.Native } {
+    let (event, hi, lo) = plat.system.journal(s.root.view_of())
     plat.Stamp { event, journal_hi: hi, journal_lo: lo, taken: s.now, cross: s.cross }
 }
 
 pub fn index_path(s: State, root: std.bytes.Bytes) -> str {
     let h: u64 = 0xcbf29ce484222325
     for b in root.view_of() { h = (h ^ b.to_u64()).wrapping_mul(0x100000001b3) }
-    "${s.support}/index-$h.plat"
+    "${s.support}${plat.SEP}index-$h.plat"
 }
 
 /// Shows a place: from its saved index at once when there is one, and then as it is now.
-pub fn show_root(mut s: State, path: std.bytes.Bytes) needs { plat.mac.Native, std.sys.Fs } {
-    let .Some(root) = plat.mac.canonical(path.view_of()) else {
-        plat.mac.ask("That folder is not there any more.", "", "", 0)
+pub fn show_root(mut s: State, path: std.bytes.Bytes) needs { plat.system.Native, std.sys.Fs } {
+    let .Some(root) = plat.system.canonical(path.view_of()) else {
+        plat.system.ask("That folder is not there any more.", "", "", 0)
         return
     }
     stop(mut s)
     leave(mut s)
     s.root = root.clone()
     s.cross = text_of(root) == "/"
-    s.skips = if s.cross { plat.mac.foreign_mounts() } else { [] }
+    s.skips = if s.cross { plat.system.foreign_mounts() } else { [] }
     s.page = .Map
     s.back.clear()
     s.ahead.clear()
@@ -38,7 +38,7 @@ pub fn show_root(mut s: State, path: std.bytes.Bytes) needs { plat.mac.Native, s
     s.isolate = false
     s.scroll = 0.0
     s.place = plat.Place { node: bdu.ROOT_ID }
-    if s.live { plat.mac.set_setting("LastFolder", text_of(root)) }
+    if s.live { plat.system.set_setting("LastFolder", text_of(root)) }
     if s.keep_index && load_index(mut s) { return }
     s.g = blank()
     s.phase = .Filling
@@ -50,7 +50,7 @@ pub fn blank() -> plat.Growing { plat.Growing { tree: bdu.Tree.new("", "", 0, 0,
 
 /// Reads the saved index and starts looking for what changed since. Anything wrong with the file
 /// makes this a first scan.
-fn load_index(mut s: State) -> bool needs { plat.mac.Native, std.sys.Fs } {
+fn load_index(mut s: State) -> bool needs { plat.system.Native, std.sys.Fs } {
     let path = index_path(s, s.root)
     let loaded: Option<plat.Loaded> = .None
     try {
@@ -72,15 +72,15 @@ fn load_index(mut s: State) -> bool needs { plat.mac.Native, std.sys.Fs } {
     true
 }
 
-/// Asks macOS which folders changed since the tree was right, so that only those are read. False
+/// Asks the system which folders changed since the tree was right, so that only those are read. False
 /// when it cannot say, and everything has to be.
-pub fn catch_up(mut s: State) -> bool needs { plat.mac.Native } {
+pub fn catch_up(mut s: State) -> bool needs { plat.system.Native } {
     let then = s.stamp
     let now = stamp_now(s)
     let same = now.journal_hi == then.journal_hi && now.journal_lo == then.journal_lo && (now.journal_hi != 0 || now.journal_lo != 0) && then.event > 0 && then.event <= now.event
     if !same || s.missed { return false }
     s.gen += 1
-    if !plat.mac.watch(s.root.view_of(), then.event, s.gen.to_u64()) { return false }
+    if !plat.system.watch(s.root.view_of(), then.event, s.gen.to_u64()) { return false }
     s.phase = .Refreshing
     true
 }
@@ -88,7 +88,7 @@ pub fn catch_up(mut s: State) -> bool needs { plat.mac.Native } {
 fn area(s: State, root: std.bytes.Bytes) -> plat.Area { plat.Area { root: root.clone(), skip: s.skips.clone(), cross: s.cross } }
 
 /// Walks the whole place. Over an older tree, the new one is built on the side and swapped in.
-pub fn start_scan(mut s: State) needs { plat.mac.Native } {
+pub fn start_scan(mut s: State) needs { plat.system.Native } {
     s.gen += 1
     s.side_gen += 1
     s.tasks.clear()
@@ -114,7 +114,7 @@ pub fn stop(mut s: State) {
 }
 
 /// Everything the first scanner has sent. Answers whether the tree changed.
-pub fn take_found(mut s: State) -> bool needs { plat.mac.Native, std.sys.Fs } {
+pub fn take_found(mut s: State) -> bool needs { plat.system.Native, std.sys.Fs } {
     let moved = false
     let all = move s.scanned
     s.scanned = []
@@ -135,17 +135,17 @@ pub fn take_found(mut s: State) -> bool needs { plat.mac.Native, std.sys.Fs } {
     moved
 }
 
-fn finish(mut s: State) needs { plat.mac.Native, std.sys.Fs } {
+fn finish(mut s: State) needs { plat.system.Native, std.sys.Fs } {
     if s.fresh.take() is .Some(f) { swap(mut s, move f) }
     s.phase = .Ready
     s.stamp = s.begun
     s.links_known = s.g.tree.hl.recs.len()
-    let _ = plat.mac.watch(s.root.view_of(), s.begun.event, s.gen.to_u64())
+    let _ = plat.system.watch(s.root.view_of(), s.begun.event, s.gen.to_u64())
     save(mut s)
 }
 
 /// Puts a new tree in place of the old.
-fn swap(mut s: State, move f: plat.Growing) needs { plat.mac.Native } {
+fn swap(mut s: State, move f: plat.Growing) needs { plat.system.Native } {
     let kept = keep(s)
     s.g = move f
     // What was being filled in belongs to the old tree.
@@ -185,26 +185,27 @@ pub fn nearest(t: bdu.Tree, path: std.bytes.Bytes) -> bdu.NodeId {
     let end = path.len()
     while end > 0 {
         if plat.find(t, path.view_range(0, end)) is .Some(id) { if is_folder(t, id) { return id } }
-        while end > 0 && path.view_of()[end - 1] != '/' { end -= 1 }
-        if end > 1 { end -= 1 } else { break }
+        let up = plat.parent_path(path.view_range(0, end)).len()
+        if up == end || up == 0 { break }
+        end = up
     }
     bdu.ROOT_ID
 }
 
 // Changes
 
-/// Folders macOS says changed. They wait until the pointer has been still, so the map does not
+/// Folders the system says changed. They wait until the pointer has been still, so the map does not
 /// move under it.
-pub fn take_changes(mut s: State, token: u64, event: u64, lost: bool, caught_up: bool, paths: Vec<std.bytes.Bytes>) needs { plat.mac.Native } {
+pub fn take_changes(mut s: State, token: u64, event: u64, lost: bool, caught_up: bool, paths: Vec<std.bytes.Bytes>) needs { plat.system.Native } {
     if token != s.gen.to_u64() { return }
     if lost { s.missed = true }
     let ours = std.bytes.Bytes.new()
     ours.push_str(s.support)
     for p in paths {
         let b = p.view_of()
-        let deep = b.len() > 2 && b[b.len() - 1] == '/' && b[b.len() - 2] == '/'
+        let deep = b.len() > 2 && plat.is_sep(b[b.len() - 1]) && plat.is_sep(b[b.len() - 2])
         let end = b.len()
-        while end > 1 && b[end - 1] == '/' { end -= 1 }
+        while end > 1 && plat.is_sep(b[end - 1]) && !plat.is_top(b[..end]) { end -= 1 }
         if plat.under(b[..end], ours.view_of()) { continue }
         let key = b[..end].to_vec()
         if deep && end <= 1 { s.missed = true } else { s.changed.insert(key, deep) }
@@ -219,7 +220,7 @@ pub fn take_changes(mut s: State, token: u64, event: u64, lost: bool, caught_up:
 }
 
 /// Reads the changed folders again.
-pub fn apply_changes(mut s: State) needs { plat.mac.Native } {
+pub fn apply_changes(mut s: State) needs { plat.system.Native } {
     if !(s.phase is .Ready) { return }
     if s.missed { start_scan(mut s); return }
     if s.changed.is_empty() { return }
@@ -233,12 +234,12 @@ pub fn apply_changes(mut s: State) needs { plat.mac.Native } {
     next_task(mut s)
 }
 
-pub fn add_task(mut s: State, move t: Task) needs { plat.mac.Native } {
+pub fn add_task(mut s: State, move t: Task) needs { plat.system.Native } {
     s.tasks.push(move t)
     next_task(mut s)
 }
 
-fn next_task(mut s: State) needs { plat.mac.Native } {
+fn next_task(mut s: State) needs { plat.system.Native } {
     while s.task is .None {
         if s.tasks.is_empty() { s.tasks = other_names(mut s) }
         let .Some(t) = (try s.tasks.remove(0)).ok() else { return }
@@ -258,16 +259,16 @@ fn next_task(mut s: State) needs { plat.mac.Native } {
                 s.to_look.push(plat.Job.Fill { gen, area: area(s, s.root), dirs: [plat.Stale { node: d, path: s.path_of(d) } for d in dirs] })
             }
             .Rescan { path } | .Check { path, .. } => {
-                s.to_look.push(plat.Job.Tree { gen, area: area(s, path) })
+                s.to_look.push(plat.Job.Tree { gen, area: area(s, path), links: true })
             }
         }
         s.task = .Some(move t)
     }
 }
 
-/// Work for the folders where a file has gained a second hard link somewhere else. macOS only reports
+/// Work for the folders where a file has gained a second hard link somewhere else. The system only reports
 /// the folder of the new name, and the old one would go on counting the file as its own.
-fn other_names(mut s: State) -> Vec<Task> needs { plat.mac.Native } {
+fn other_names(mut s: State) -> Vec<Task> needs { plat.system.Native } {
     let t = s.g.tree
     let from = s.links_known
     if !(s.phase is .Ready) || from >= t.hl.recs.len() { return [] }
@@ -276,7 +277,7 @@ fn other_names(mut s: State) -> Vec<Task> needs { plat.mac.Native } {
     for i in from..t.hl.recs.len() {
         let r = t.hl.recs[i]
         if r.seen == 0 || r.seen >= r.nlink { continue }
-        let .Some(is) = plat.mac.identity(plat.path_bytes(t, r.first_node).view_of()) else { continue }
+        let .Some(is) = plat.system.identity(plat.path_bytes(t, r.first_node).view_of()) else { continue }
         let key = (r.asize, bdu.clamp_mtime_u32(is.modified))
         let inodes = want.get_cloned(key) ?? []
         inodes.push(is.inode)
@@ -289,14 +290,14 @@ fn other_names(mut s: State) -> Vec<Task> needs { plat.mac.Native } {
         if !(n.flags.kind() is bdu.EntryKind.File) || plat.is_link(n) || !plat.is_live(n) { continue }
         let .Some(inodes) = want.get_cloned((n.asize, n.aux)) else { continue }
         let id = bdu.NodeId { raw: i.to_u32() }
-        if plat.mac.identity(plat.path_bytes(t, id).view_of()) is .Some(is) { if inodes.contains(is.inode) { dirs.insert(n.parent.raw, true) } }
+        if plat.system.identity(plat.path_bytes(t, id).view_of()) is .Some(is) { if inodes.contains(is.inode) { dirs.insert(n.parent.raw, true) } }
     }
     if dirs.is_empty() { return [] }
     [Task.Relist { dirs: [plat.path_bytes(t, bdu.NodeId { raw: d }) for d in dirs.keys()] }]
 }
 
 /// Everything the second scanner has sent. Answers whether the tree changed.
-pub fn take_side(mut s: State) -> bool needs { plat.mac.Native } {
+pub fn take_side(mut s: State) -> bool needs { plat.system.Native } {
     if s.looked.is_empty() { return false }
     let moved = false
     let kept = keep(s)
@@ -317,7 +318,7 @@ pub fn take_side(mut s: State) -> bool needs { plat.mac.Native } {
                     // The tree may have moved on while the folder was being read.
                     let .Some(id) = plat.find(s.g.tree, path.view_of()) else { continue }
                     if id != node { continue }
-                    if gone { if plat.mac.identity(path.view_of()) is .None && id != bdu.ROOT_ID { plat.remove(mut s.g.tree, id) }; continue }
+                    if gone { if plat.system.identity(path.view_of()) is .None && id != bdu.ROOT_ID { plat.remove(mut s.g.tree, id) }; continue }
                     for n in plat.relist(mut s.g.tree, id, sink) { new.push(n) }
                 }
                 // A folder can come and go again within one batch.
@@ -333,7 +334,7 @@ pub fn take_side(mut s: State) -> bool needs { plat.mac.Native } {
     moved
 }
 
-fn side_done(mut s: State) -> bool needs { plat.mac.Native } {
+fn side_done(mut s: State) -> bool needs { plat.system.Native } {
     if s.task is .Some(.Fill { .. }) { s.task = .None; s.filling = plat.Arrivals {}; next_task(mut s); return true }
     let .Some(side) = s.side_tree.take() else { return false }
     let .Some(t) = s.task.take() else { return false }
@@ -395,7 +396,7 @@ pub fn forget(mut s: State) needs { std.sys.Fs } {
     try {
         for e in std.sys.Fs.list(s.support)? {
             let name = e.name
-            if name.starts_with("index-") { std.sys.Fs.remove("${s.support}/$name")? }
+            if name.starts_with("index-") { std.sys.Fs.remove("${s.support}${plat.SEP}$name")? }
         }
     } catch { _ => () }
 }
@@ -404,36 +405,33 @@ pub fn forget(mut s: State) needs { std.sys.Fs } {
 
 /// Begins moving the selected item to the Trash. A folder is read again first, so what is asked
 /// about and what is protected in it are as things are now.
-pub fn trash_picked(mut s: State) needs { plat.mac.Native } {
+pub fn trash_picked(mut s: State) needs { plat.system.Native } {
     let .Some(id) = s.picked() else { return }
     let why = s.trash_refusal(id)
     if why != "" { tell(s, id, why); return }
     let path = s.path_of(id)
-    let .Some(want) = plat.mac.identity(path.view_of()) else { moved_on(mut s, path); return }
+    let .Some(want) = plat.system.identity(path.view_of()) else { moved_on(mut s, path); return }
     let n = s.g.tree.nodes[plat.at(id)]
     let folder = n.flags.kind() is .Dir
-    if (want.kind == plat.mac.IS_FOLDER) != folder { moved_on(mut s, path); return }
+    if (want.kind == plat.system.IS_FOLDER) != folder { moved_on(mut s, path); return }
     if want.locked || !want.removable { tell(s, id, "Protected. This account cannot remove it."); return }
     if folder { add_task(mut s, Task.Check { path, want }); return }
     if !plat.is_link(n) && want.size.to_u64() != n.asize { moved_on(mut s, path); return }
     ask_trash(mut s, id, want)
 }
 
-fn tell(s: State, id: bdu.NodeId, why: str) needs { plat.mac.Native } {
-    plat.mac.ask("\u{201C}${s.title_of(id)}\u{201D} can\u{2019}t be moved to the Trash.", why, "", 0)
+fn tell(s: State, id: bdu.NodeId, why: str) needs { plat.system.Native } {
+    plat.system.ask("\u{201C}${s.title_of(id)}\u{201D} can\u{2019}t be moved to the $TRASH.", why, "", 0)
 }
 
 /// Something else stands at a path now: say so and look again.
-fn moved_on(mut s: State, path: std.bytes.Bytes) needs { plat.mac.Native } {
-    plat.mac.ask("\u{201C}${last_part(text_of(path))}\u{201D} changed since it was scanned.", "Nothing was moved. The map now shows it as it is.", "", 0)
+fn moved_on(mut s: State, path: std.bytes.Bytes) needs { plat.system.Native } {
+    plat.system.ask("\u{201C}${last_part(text_of(path))}\u{201D} changed since it was scanned.", "Nothing was moved. The map now shows it as it is.", "", 0)
     look_again(mut s, path)
 }
 
-fn look_again(mut s: State, path: std.bytes.Bytes) needs { plat.mac.Native } {
-    let end = path.len()
-    while end > 1 && path.view_of()[end - 1] != '/' { end -= 1 }
-    if end > 1 { end -= 1 }
-    let up = std.bytes.Bytes.from_vec(path.view_range(0, end).to_vec())
+fn look_again(mut s: State, path: std.bytes.Bytes) needs { plat.system.Native } {
+    let up = std.bytes.Bytes.from_vec(plat.parent_path(path.view_of()).to_vec())
     add_task(mut s, Task.Relist { dirs: [up] })
 }
 
@@ -442,7 +440,7 @@ const ASK_BYTES: u64 = 1_000_000_000
 const ASK_ITEMS: u64 = 1000
 
 /// Moves at once when that is plainly safe, and otherwise says exactly what would go.
-fn ask_trash(mut s: State, id: bdu.NodeId, want: plat.mac.Identity) needs { plat.mac.Native } {
+fn ask_trash(mut s: State, id: bdu.NodeId, want: plat.system.Identity) needs { plat.system.Native } {
     let path = s.path_of(id)
     let why = s.trash_refusal(id)
     if why != "" { tell(s, id, why); return }
@@ -455,13 +453,13 @@ fn ask_trash(mut s: State, id: bdu.NodeId, want: plat.mac.Identity) needs { plat
     if note.guard == .Rebuild { text.push(" It may take time or a download to come back.") }
     if inside.guard >= plat.Guard.Managed { text.push("${if text == "" { "" } else { "\n\n" }}It holds ${list_of(inside.found)}, which an app looks after.") }
     if inside.unread > 0 { text.push("${if text == "" { "" } else { "\n\n" }}${plat.count_text(inside.unread)} folders in it could not be read.") }
-    if inside.cloud > 0 || want.remote { text.push("${if text == "" { "" } else { "\n\n" }}It is in iCloud or another cloud folder, so it goes from your other devices too.") }
+    if inside.cloud > 0 || want.remote { text.push("${if text == "" { "" } else { "\n\n" }}It is in $CLOUD or another cloud folder, so it goes from your other devices too.") }
     if text == "" && bytes < ASK_BYTES && items < ASK_ITEMS { do_trash(mut s, path, want); return }
     let what = if items > 0 { "${plat.items_text(items)}, ${plat.size_text(bytes)}" } else { plat.size_text(bytes) }
-    let title = "Move \u{201C}${s.title_of(id)}\u{201D} to the Trash?"
+    let title = "Move \u{201C}${s.title_of(id)}\u{201D} to the $TRASH?"
     s.ask_id += 1
     s.ask = .Trash { path: path.clone(), want }
-    plat.mac.ask(title, "$what\n${text_of(path)}${if text == "" { "" } else { "\n\n$text" }}", "Move to Trash", s.ask_id)
+    plat.system.ask(title, "$what\n${text_of(path)}${if text == "" { "" } else { "\n\n$text" }}", "Move to $TRASH", s.ask_id)
 }
 
 fn list_of(names: Vec<str>) -> str {
@@ -475,14 +473,14 @@ fn list_of(names: Vec<str>) -> str {
 }
 
 /// The move itself. The system call checks once more that the item is still the same one.
-pub fn do_trash(mut s: State, path: std.bytes.Bytes, want: plat.mac.Identity) needs { plat.mac.Native } {
-    match plat.mac.trash(path.view_of(), want) {
+pub fn do_trash(mut s: State, path: std.bytes.Bytes, want: plat.system.Identity) needs { plat.system.Native } {
+    match plat.system.trash(path.view_of(), want) {
         .Done(now) => {
             s.trashed.push(Trashed { was: path.clone(), now })
             if s.fresh is .Some(_) { s.gone.push(path.clone()) }
             if plat.find(s.g.tree, path.view_of()) is .Some(id) {
                 let up = s.g.tree.nodes[plat.at(id)].parent
-                s.notice = "Moved \u{201C}${s.title_of(id)}\u{201D} to the Trash"
+                s.notice = "Moved \u{201C}${s.title_of(id)}\u{201D} to the $TRASH"
                 plat.remove(mut s.g.tree, id)
                 s.sel = .None
                 if plat.is_inside(s.g.tree, s.place.node, id) { s.place = plat.Place { node: up } }
@@ -491,16 +489,17 @@ pub fn do_trash(mut s: State, path: std.bytes.Bytes, want: plat.mac.Identity) ne
             }
         }
         .Changed => moved_on(mut s, path)
-        .Refused(why) => plat.mac.ask("\u{201C}${last_part(text_of(path))}\u{201D} can\u{2019}t be moved to the Trash.", why, "", 0)
+        // Windows has already said why when there is no reason here.
+        .Refused(why) => if why != "" { plat.system.ask("\u{201C}${last_part(text_of(path))}\u{201D} can\u{2019}t be moved to the $TRASH.", why, "", 0) }
     }
 }
 
-pub fn put_back(mut s: State) needs { plat.mac.Native } {
+pub fn put_back(mut s: State) needs { plat.system.Native } {
     let .Some(t) = (try s.trashed.pop()).ok() else { return }
-    if plat.mac.put_back(t.now.view_of(), t.was.view_of()) {
+    if plat.system.put_back(t.now.view_of(), t.was.view_of()) {
         s.notice = "Put \u{201C}${last_part(text_of(t.was))}\u{201D} back"
         look_again(mut s, t.was)
     } else {
-        plat.mac.ask("\u{201C}${last_part(text_of(t.was))}\u{201D} can\u{2019}t be put back.", "It is no longer in the Trash, or something else has taken its place.", "", 0)
+        plat.system.ask("\u{201C}${last_part(text_of(t.was))}\u{201D} can\u{2019}t be put back.", "It is no longer in the $TRASH, or something else has taken its place.", "", 0)
     }
 }

@@ -30,7 +30,7 @@ pub fn tag(a: Act) -> u64 {
     0
 }
 
-const MB: u64 = 1_000_000
+const MB: u64 = plat.KB * plat.KB
 
 /// Whether a command does anything right now.
 pub fn State.can(s: State, a: Act) -> bool {
@@ -48,7 +48,8 @@ pub fn State.can(s: State, a: Act) -> bool {
         .ZoomIn => match s.sel { .Some(p) => map && (p.skip > 0 || is_folder(s.g.tree, p.node)), .None => false }
         .Bigger => map && s.map.view.zoom < plat.MOST_ZOOM
         .Smaller | .Whole => map && s.map.view.zoom > 1.0
-        .OpenItem | .Reveal | .QuickLook | .GetInfo | .CopyFile | .CopyPath => one
+        .QuickLook => one && !plat.WINDOWS
+        .OpenItem | .Reveal | .GetInfo | .CopyFile | .CopyPath => one
         .RescanFolder => match s.picked() { .Some(id) => map && is_folder(s.g.tree, id) && !(s.phase is .Filling), .None => false }
         .Trash => match s.picked() { .Some(id) => map && s.trash_refusal(id) == "", .None => false }
         .PutBack => s.trashed.len() > 0
@@ -72,7 +73,7 @@ pub fn State.on(s: State, a: Act) -> bool {
         .AllSizes => s.query.least == 0 && s.query.most == 0
         .Over10M => s.query.least == 10 * MB
         .Over100M => s.query.least == 100 * MB
-        .Over1G => s.query.least == 1000 * MB
+        .Over1G => s.query.least == plat.KB * MB
         .Under1M => s.query.most == MB
         .AnyAge => s.query.age is .Any
         .ThisWeek => s.query.age is .Week
@@ -85,7 +86,7 @@ pub fn State.on(s: State, a: Act) -> bool {
 
 /// Sets a size filter.
 pub fn set_size(mut q: plat.Query, a: Act) {
-    q.least = match a { .Over10M => 10 * MB, .Over100M => 100 * MB, .Over1G => 1000 * MB, _ => 0 }
+    q.least = match a { .Over10M => 10 * MB, .Over100M => 100 * MB, .Over1G => plat.KB * MB, _ => 0 }
     q.most = match a { .Under1M => MB, _ => 0 }
 }
 
@@ -93,7 +94,7 @@ pub fn set_age(mut q: plat.Query, a: Act) {
     q.age = match a { .ThisWeek => .Week, .ThisMonth => .Month, .ThisYear => .Year, .OverYear => .Older, _ => .Any }
 }
 
-priv fn line(mut out: str, a: Act, title: str, key: str) { out.push("${tag(a)}\t\t$title\t$key\n") }
+priv fn line(mut out: str, a: Act, title: str, key: str) { out.push("${tag(a)}\t\t$title\t${if plat.WINDOWS { shortcut(a) } else { key }}\n") }
 priv fn mark(mut out: str, text: str) { out.push("0\t\t$text\t\n") }
 
 /// The commands added to the menu bar. A "!" before a shortcut leaves the key to the window, so
@@ -102,18 +103,18 @@ pub fn menu_bar() -> str {
     let m = ""
     mark(mut m, ">File")
     line(mut m, .ScanFolder, "Scan Folder\u{2026}", "@$$o")
-    line(mut m, .ScanHome, "Scan Home Folder", "@$$h")
+    line(mut m, .ScanHome, SCAN_HOME, "@$$h")
     line(mut m, .Rescan, "Scan Again", "@$$r")
     line(mut m, .RescanAll, "Scan Everything Again", "@~$$r")
     line(mut m, .Stop, "Stop Scan", "@.")
     mark(mut m, "-")
     line(mut m, .OpenItem, "Open", "@o")
-    line(mut m, .Reveal, "Reveal in Finder", "@r")
-    line(mut m, .QuickLook, "Quick Look", "!space")
-    line(mut m, .GetInfo, "Get Info", "@i")
+    line(mut m, .Reveal, REVEAL, "@r")
+    if !plat.WINDOWS { line(mut m, .QuickLook, "Quick Look", "!space") }
+    line(mut m, .GetInfo, INFO, "@i")
     line(mut m, .CopyPath, "Copy Path", "@~c")
     mark(mut m, "-")
-    line(mut m, .Trash, "Move to Trash", "!@delete")
+    line(mut m, .Trash, "Move to $TRASH", "!@delete")
     line(mut m, .PutBack, "Put Back", "@$$delete")
     mark(mut m, "-")
     line(mut m, .KeepIndex, "Remember Scans", "")
@@ -138,7 +139,7 @@ pub fn menu_bar() -> str {
     line(mut m, .Smaller, "Zoom Out", "@-")
     line(mut m, .Whole, "Show Whole Map", "@0")
     mark(mut m, "-")
-    line(mut m, .Snapshots, "Storage and Snapshots", "@$$s")
+    line(mut m, .Snapshots, STORAGE, "@$$s")
     mark(mut m, "-")
     mark(mut m, "<")
     mark(mut m, ">Go")
@@ -150,15 +151,55 @@ pub fn menu_bar() -> str {
     m
 }
 
+/// The keys for commands on Windows, as its menus write them.
+const SHORTCUTS: [(Act, str); 24] = [
+    (.ScanFolder, "Ctrl+Shift+O"), (.ScanHome, "Ctrl+Shift+H"), (.Rescan, "F5"), (.RescanAll, "Ctrl+F5"), (.Stop, "Ctrl+.")
+    (.OpenItem, "Ctrl+O"), (.Reveal, "Ctrl+R"), (.GetInfo, "Alt+Enter"), (.CopyPath, "Ctrl+Shift+C"), (.Trash, "Delete"), (.PutBack, "Ctrl+Z")
+    (.Find, "Ctrl+F"), (.Isolate, "Ctrl+Shift+F"), (.ByKind, "Ctrl+1"), (.ByFolder, "Ctrl+2"), (.ByAge, "Ctrl+3"), (.ByGuard, "Ctrl+4")
+    (.ShowSide, "Ctrl+B"), (.ShowInfo, "Ctrl+I"), (.Whole, "Ctrl+0"), (.Snapshots, "Ctrl+Shift+S"), (.Back, "Alt+Left"), (.Forward, "Alt+Right"), (.Up, "Alt+Up")
+]
+
+priv fn shortcut(a: Act) -> str {
+    for (b, keys) in SHORTCUTS { if a == b { return keys.clone() } }
+    match a { .Bigger => "Ctrl++", .Smaller => "Ctrl+-", .ZoomIn => "Enter", _ => "" }
+}
+
+/// The command for keys pressed anywhere in the window on Windows. Delete and Ctrl+Z belong to
+/// whatever has the keyboard, which may be the search field.
+pub fn act_for(key: ui.KeyIn, mods: ui.Mods) -> Act {
+    if mods.ctrl { return .None }
+    let name = match key {
+        .F { n } => "F$n", .Enter => "Enter", .Left => "Left", .Right => "Right", .Up => "Up"
+        .Char { ch } => { let t = ""; t.push_char(std.text.Char(ch)); t.upper() }
+        _ => return .None
+    }
+    let keys = "${if mods.cmd { "Ctrl+" } else { "" }}${if mods.opt { "Alt+" } else { "" }}${if mods.shift { "Shift+" } else { "" }}$name"
+    if keys == "Ctrl+Z" { return .None }
+    for (a, k) in SHORTCUTS { if k == keys { return a } }
+    .None
+}
+
+/// Every command, for the button that stands in for a menu bar on Windows.
+pub fn all_menu(s: State) -> str {
+    let m = ""
+    for l in menu_bar().split("\n") {
+        let f: Vec<str> = [x.clone() for x in l.split("\t")]
+        if f.len() < 4 { continue }
+        let a = ACTS[try { std.text.parse_u64(f[0])? } catch { _ => 0 }]
+        if a is .None { mark(mut m, f[2]) } else { item(mut m, s, a, f[2], f[3]) }
+    }
+    m
+}
+
 /// Tells the menu bar which commands work and which are ticked.
-pub fn sync_menu(s: State) needs { plat.mac.Native } {
+pub fn sync_menu(s: State) needs { plat.system.Native } {
     let can: u64 = 0
     let on: u64 = 0
     for i in 0..ACTS.len() {
         if s.can(ACTS[i]) { can |= 1u64 << i }
         if s.on(ACTS[i]) { on |= 1u64 << i }
     }
-    plat.mac.menu_state(can, on)
+    plat.system.menu_state(can, on)
 }
 
 /// A popup menu's line, ticked or dimmed as things stand.
@@ -222,9 +263,9 @@ pub fn item_menu(s: State) -> str {
     let folder = is_folder(s.g.tree, p.node)
     item(mut m, s, .OpenItem, "Open", "")
     if !folder { mark(mut m, ">Open With"); mark(mut m, "<") }
-    item(mut m, s, .Reveal, "Reveal in Finder", "")
-    item(mut m, s, .QuickLook, "Quick Look", "")
-    item(mut m, s, .GetInfo, "Get Info", "")
+    item(mut m, s, .Reveal, REVEAL, "")
+    if !plat.WINDOWS { item(mut m, s, .QuickLook, "Quick Look", "") }
+    item(mut m, s, .GetInfo, INFO, "")
     item(mut m, s, .CopyPath, "Copy Path", "")
     if folder {
         mark(mut m, "-")
@@ -233,17 +274,20 @@ pub fn item_menu(s: State) -> str {
     }
     if s.manager is .Some((_, title)) { mark(mut m, "-"); item(mut m, s, .Settings, title, "") }
     mark(mut m, "-")
-    item(mut m, s, .Trash, "Move to Trash", "")
+    item(mut m, s, .Trash, "Move to $TRASH", "")
     m
 }
 
+/// Whether a rule's `opens` is a page in the system's settings and not an app.
+pub fn is_settings(opens: str) -> bool { opens.starts_with("x-apple") || opens.starts_with("ms-settings") }
+
 /// The app or settings page that looks after an item, and what to call going there. An app that
 /// is not installed is not offered.
-pub fn manager(note: plat.Note) -> Option<(str, str)> needs { plat.mac.Native } {
+pub fn manager(note: plat.Note) -> Option<(str, str)> needs { plat.system.Native } {
     let .Some(i) = note.because else { return .None }
     let opens = plat.RULES[i].opens
     if opens == "" { return .None }
-    if opens.starts_with("x-apple") { return .Some((opens.clone(), "Open Settings")) }
-    let name = plat.mac.app_name(opens)
+    if is_settings(opens) { return .Some((opens.clone(), "Open Settings")) }
+    let name = plat.system.app_name(opens)
     if name == "" { .None } else { .Some((opens.clone(), "Open $name")) }
 }

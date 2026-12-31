@@ -1,6 +1,10 @@
 namespace plat.words_tests
 
 test "sizes, counts, shares and dates" {
+    if plat.WINDOWS {
+        assert plat.size_text(0) == "0 bytes" && plat.size_text(1024) == "1 KB" && plat.size_text(1_073_741_824) == "1 GB"
+        return
+    }
     assert plat.size_text(0) == "Zero KB"
     assert plat.size_text(999) == "999 bytes"
     assert plat.size_text(1000) == "1 KB"
@@ -31,6 +35,7 @@ test "kinds come from the name, then the folder" {
     assert plat.kind_of_folder(b"Xcode.app", "app") is .Some(.App)
     assert plat.kind_of_folder(b"node_modules", "") is .Some(.Code)
     assert plat.kind_of_folder(b"Notes", "") is .None
+    if plat.WINDOWS { assert plat.is_system_path(b"C:\\Windows\\System32") && !plat.is_system_path(b"C:\\Windowsill"); return }
     assert plat.is_system_path(b"/System/Library")
     assert !plat.is_system_path(b"/Systems")
     assert !plat.is_system_path(b"/usr/local/bin")

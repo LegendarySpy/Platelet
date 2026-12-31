@@ -1,0 +1,63 @@
+/// Folders as Windows lists them. macOS has a call of its own for this, which the walker uses.
+namespace plat
+
+pub shareable extern service Folders {
+    @target(os: "windows")
+    priv fn open(path: [u8], mut error: u64) -> u64 = "plat_folder_open"
+    @target(os: "windows")
+    priv fn next(folder: u64, links: bool, mut raw: [u8], mut recs: [u64], mut names: [u8]) -> i64 = "plat_folder_next"
+    @target(os: "windows")
+    priv fn close(folder: u64) = "plat_folder_close"
+    @target(os: "windows")
+    priv fn links(path: [u8]) -> bool = "plat_folder_links"
+    @target(os: "windows")
+    priv fn wake() = "plat_news"
+}
+
+/// What reading folders needs again and again, one for each thread.
+struct Pages { priv raw: Vec<u8>, priv recs: Vec<u64>, priv names: Vec<u8> }
+
+/// Numbers in one entry, as `folder_win.c` writes them.
+const REC: u64 = 7
+
+fn Pages.new() -> Pages {
+    // An entry takes at least 104 bytes of a listing, and a name grows by half at most.
+    Pages { raw: Vec.filled<u8>(65_536, 0u8), recs: Vec.filled<u64>(REC * 640, 0u64), names: Vec.filled<u8>(98_304, 0u8) }
+}
+
+/// Reads one folder into `sink` and lists the folders in it in `ws`. Answers false when it can't be
+/// opened. `links` counts the names of every file, which takes opening each one.
+fn read_folder(job: walk.DirJob, own: bdu.RawDirMeta, links: bool, mut p: Pages, mut ws: bdu.WorkerScratch, mut sink: bdu.TreeSink) -> bool needs { Folders } {
+    ws.subdir_names.clear()
+    ws.subdirs.clear()
+    let why: u64 = 0
+    let folder = Folders.open(job.path_cstr.view_range(0, job.full_len()), mut why)
+    if folder == 0 {
+        sink.on_open_err(job, bdu.RawDirMeta { read_err: true, errno_code: why.to_i32(), ..own })
+        return false
+    }
+    sink.begin_dir(job, own)
+    let ord: u32 = 0
+    loop {
+        let n = Folders.next(folder, links, mut p.raw[..], mut p.recs[..], mut p.names[..])
+        if n < 0 { sink.on_dirent_err(job, (0 - n).to_i32()) }
+        if n <= 0 { break }
+        for i in 0..n.to_u64() {
+            let r = p.recs[(i * REC)..(i * REC + REC)]
+            let name = p.names[r[0]..(r[0] + r[1])]
+            let kind: bdu.EntryKind = match r[2] & 0xF { 1 => .File, 2 => .Dir, _ => .Symlink }
+            let marks: u16 = (if r[2] & 0x10 != 0 { bdu.FLAG_DATALESS } else { 0u16 }) | (if r[2] & 0x20 != 0 { bdu.FLAG_COMPRESSED } else { 0u16 })
+            let ix = sink.on_entry(job, ord, name, true, bdu.RawEntry {
+                name_off: 0, name_len: 0, kind, exclude: .None, dsize: r[4], asize: r[3], dev: own.dev, ino: r[5]
+                nlink: (r[2] >> 32).to_u32(), mtime: r[6].to_i64(), read_err: false, flags_extra: marks
+            })
+            if kind is .Dir {
+                ws.subdirs.push(bdu.DiscoveredSubdir { entry_ord: ord, sink_idx: ix, dev: own.dev, ino: r[5], pre_own_dsize: 0, need_own_stat: false, name_off: ws.subdir_names.len().to_u32(), name_len: r[1].to_u16() })
+                ws.subdir_names.push_bytes(name)
+            }
+            ord += 1
+        }
+    }
+    Folders.close(folder)
+    true
+}

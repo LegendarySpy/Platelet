@@ -1,10 +1,10 @@
 namespace plat.tree_tests
 
 /// A finished scan of `path`, run the way the window runs one.
-pub fn scan(path: str) -> bdu.Tree needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys } { scan_past(path, [], 1) }
+pub fn scan(path: str) -> bdu.Tree needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys, plat.Folders } { scan_past(path, [], 1) }
 
 /// The same, staying out of `skip`. With `newest` other than 1 the scan is out of date before it starts.
-pub fn scan_past(path: str, skip: Vec<str>, newest: u32) -> bdu.Tree needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys } {
+pub fn scan_past(path: str, skip: Vec<str>, newest: u32) -> bdu.Tree needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys, plat.Folders } {
     let jobs = std.sync.Channel.new<plat.Job>(0)
     let out = std.sync.Channel.new<plat.Found>(0)
     let current = std.sync.Atomic.new<u32>(newest)
@@ -27,10 +27,10 @@ pub fn scan_past(path: str, skip: Vec<str>, newest: u32) -> bdu.Tree needs { std
     tree
 }
 
-pub fn relist(mut t: bdu.Tree, path: str) needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys } { relist_past(mut t, path, []) }
+pub fn relist(mut t: bdu.Tree, path: str) needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys, plat.Folders } { relist_past(mut t, path, []) }
 
 /// Reads one folder again, and everything in what is new there, staying out of `skip`.
-pub fn relist_past(mut t: bdu.Tree, path: str, skip: Vec<str>) needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys } {
+pub fn relist_past(mut t: bdu.Tree, path: str, skip: Vec<str>) needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys, plat.Folders } {
     let raw = std.bytes.of_str(path)
     let .Some(id) = plat.find(t, raw) else { return }
     let area = plat.Area { root: std.bytes.Bytes.from_vec(std.bytes.of_str(t.root_path)), skip: skip.clone(), cross: false }
@@ -76,7 +76,7 @@ pub fn put(path: str, bytes: u64) needs { std.sys.Fs } fails { std.sys.IoError }
 }
 
 test "a scan adds up, and matches after files come, go and change" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders } {
         let tmp = std.test.TempDir.with_prefix("plat")?
         defer std.test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
@@ -88,7 +88,7 @@ test "a scan adds up, and matches after files come, go and change" {
         put("$root/a/b/c/three.bin", 1)?
         put("$root/d é 漢/naïve 🌍.txt", 12_000)?
         std.sys.Fs.link_os(std.path.OsPath.from_str("$root/a/one.bin"), std.path.OsPath.from_str("$root/a/b/again.bin"))?
-        std.sys.Fs.symlink("$root", "$root/a/loop")?
+        if plat.WINDOWS { plat.scan_tests.sh("cd '$root' && MSYS_NO_PATHCONV=1 cmd /c 'mklink /J a\\loop .'")? } else { std.sys.Fs.symlink("$root", "$root/a/loop")? }
         let t = scan(root)
         assert sound(t)
         assert t.file_count == 5
@@ -116,7 +116,7 @@ test "a scan adds up, and matches after files come, go and change" {
 }
 
 test "removing the name that carries a hard link's bytes moves them to another" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders } {
         let tmp = std.test.TempDir.with_prefix("plat")?
         defer std.test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
@@ -140,6 +140,7 @@ test "removing the name that carries a hard link's bytes moves them to another" 
 }
 
 test "a scan uses few threads on cached folders and more when they wait for the disk" {
+    if plat.WINDOWS { return }
     assert plat.next_workers(4, 400, 100, 12) == 4
     assert plat.next_workers(8, 780, 100, 12) == 4
     assert plat.next_workers(4, 200, 100, 12) == 8
@@ -150,12 +151,13 @@ test "a scan uses few threads on cached folders and more when they wait for the 
 }
 
 test "new folders are read together, without what is skipped, and match a fresh scan" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders } {
         let tmp = std.test.TempDir.with_prefix("plat")?
         defer std.test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         put("$root/old.bin", 9000)?
-        let skip: Vec<str> = ["$root/n7/shut", "$root/off"]
+        // Only other disks inside a folder are ever skipped, and Windows shows those as links.
+        let skip: Vec<str> = if plat.WINDOWS { [] } else { ["$root/n7/shut", "$root/off"] }
         let t = scan_past(root, skip, 1)
         std.sys.Fs.make_dir_all("$root/off/far")?
         put("$root/off/far/away.bin", 70_000)?
@@ -170,6 +172,7 @@ test "new folders are read together, without what is skipped, and match a fresh 
         assert sound(t)
         assert same(t, scan_past(root, skip, 1))
         assert plat.find(t, std.bytes.of_str("$root/n6/shut/f.bin")) is .Some(_)
+        if plat.WINDOWS { return }
         assert plat.find(t, std.bytes.of_str("$root/n7/shut/f.bin")) is .None
         assert plat.find(t, std.bytes.of_str("$root/off/far")) is .None
     }

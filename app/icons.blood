@@ -1,0 +1,38 @@
+/// Pictures of files, folders and disks. A Mac's window toolkit draws the system's own. On Windows
+/// it draws outlines, so the real icons are asked for and handed to it as images.
+namespace plat.app
+
+/// The icon for `path`, `pt` points large.
+pub fn picture(s: State, mut v: ui.View<Msg>, key: str, path: str, folder: bool, pt: f32) {
+    if plat.WINDOWS && s.icons.get_cloned(icon_key(s, path, folder, pt)) is .Some(id) && !id.is_none() { v.image(key, ui.Size { w: pt, h: pt }, id); return }
+    let shown = if plat.WINDOWS && folder { "$path${plat.SEP}" } else { path.clone() }
+    v.icon(key, shown, ui.Size { w: pt, h: pt }, ui.IconSpec { kind: .File, tint: .Native {} })
+}
+
+/// Files share an icon by extension, and folders one for all, except disks and the user's own.
+fn icon_key(s: State, path: str, folder: bool, pt: f32) -> str {
+    let own = plat.is_top(path) || path == s.home
+    let what = if own { path.clone() } else if folder { "folder" } else { ".${plat.extension(path)}" }
+    "$what ${(pt * s.win.scale).to_u64()}"
+}
+
+/// Hands over the icons on screen that the window does not have yet. Answers whether any came.
+pub fn load_icons(mut s: State, mut w: ui.Window) -> bool needs { plat.system.Native, ui.WindowHost } {
+    let want: Vec<(str, bool, f32)> = [(s.home.clone(), true, 16.0)]
+    for d in s.volumes { want.push((d.path.clone(), true, if s.page is .Start { 40.0 } else { 16.0 })); if s.side_on { want.push((d.path.clone(), true, 16.0)) } }
+    let first = (s.scroll / ROW_H).to_u64()
+    for i in first..(first + (side_room(s) / ROW_H).to_u64() + 2) {
+        if i >= s.rows.len() || !s.side_on { break }
+        if s.rows[i] is .Item { node, .. } { want.push((text_of(s.path_of(node)), is_folder(s.g.tree, node), 16.0)) }
+    }
+    if s.info_on && s.page is .Map { let id = s.picked() ?? s.place.node; want.push((text_of(s.path_of(id)), is_folder(s.g.tree, id), 36.0)) }
+    let came = false
+    for (path, folder, pt) in want {
+        let key = icon_key(s, path, folder, pt)
+        if s.icons.contains(key) { continue }
+        let (pixels, side) = plat.system.icon(path, folder, key.starts_with(path), (pt * s.win.scale).to_u64())
+        s.icons.insert(key, if side == 0 { ui.ImageId.none() } else { w.upload_image(pixels.view_of(), side, side) })
+        came = true
+    }
+    came
+}

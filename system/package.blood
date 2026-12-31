@@ -1,0 +1,18 @@
+/// Everything Platelet asks of the system itself: menus, the Trash, dragging, volumes and change
+/// tracking. mac.m and win.cpp answer the same calls.
+Package {
+    name: "system"
+    deps: []
+    ffi: Ffi {
+        symbols: ["plat_*"]
+        macos: Link {
+            c_sources: ["mac.m"]
+            c_flags: ["-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit", "CoreServices", "Foundation", "Quartz"]
+        }
+        windows: Link {
+            c_sources: ["win.cpp"]
+            c_flags: ["-std=c++20", "-Wall", "-Wextra", "-DUNICODE", "-D_UNICODE", "-DNOMINMAX", "-D_WIN32_WINNT=0x0A00"]
+        }
+    }
+}

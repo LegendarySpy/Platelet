@@ -12,11 +12,11 @@ fn after(args: Vec<str>, name: str) -> str {
 fn size(t: str) -> f32 { (try { std.text.parse_u64(t)? } catch { _ => 800 }).to_f32() }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, ui.WindowHost, plat.mac.Native } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders, ui.WindowHost, plat.system.Native } {
         let args = std.os.args()
         if args.len() < 4 { std.sys.Stdio.eprintln("usage: picture OUT.png FOLDER WIDTH HEIGHT [option...]"); return 2 }
-        let (_, writer) = plat.mac.open_pipe()
-        let home = if has(args, "home") { after(args, "home") } else { std.sys.Env.var("HOME") ?? "/" }
+        let (_, writer) = plat.system.open_pipe()
+        let home = if has(args, "home") { after(args, "home") } else { plat.app.home_folder() }
         let s = plat.app.fresh_state(false, home, "/nonexistent", -1)
         s.keep_index = false
         s.win = ui.WindowInfo { w: size(args[2]), h: size(args[3]), scale: 2.0, focused: true }
@@ -44,7 +44,7 @@ pub fn main() -> u8 {
     }
 }
 
-fn shoot(mut s: plat.app.State, a: plat.app.Lane, b: plat.app.Lane, args: Vec<str>) needs { ui.WindowHost, plat.mac.Native, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+fn shoot(mut s: plat.app.State, a: plat.app.Lane, b: plat.app.Lane, args: Vec<str>) needs { ui.WindowHost, plat.system.Native, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let r = ui.app.Runner.open_headless<ui.app.Main, plat.app.Msg>()
     defer r.close()
     if !has(args, "start") {
@@ -75,7 +75,7 @@ fn shoot(mut s: plat.app.State, a: plat.app.Lane, b: plat.app.Lane, args: Vec<st
     }
     let settled: u64 = 0
     for _ in 0..80u64 {
-        if has(args, "disk") { while plat.mac.next() is .Some(e) { plat.app.happened(mut s, move e, mut ui.Cmds.new<plat.app.Msg>()) } }
+        if has(args, "disk") { while plat.system.next() is .Some(e) { plat.app.happened(mut s, move e, mut ui.Cmds.new<plat.app.Msg>()) } }
         if !r.next(mut s, plat.app.shell, |_w, s, mut v| plat.app.draw(s, mut v), |mut s, move m, mut c| plat.app.turn_over(mut s, a, b, move m, mut c)) { break }
         let waiting = has(args, "disk") && (s.snapshots_known is .None || s.shared.is_empty())
         if !waiting { settled += 1 }

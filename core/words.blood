@@ -1,16 +1,19 @@
-/// Sizes, counts and dates the way Finder writes them.
+/// Sizes, counts and dates the way Finder and File Explorer write them.
 namespace plat
 
-/// Decimal units, as macOS counts storage: `14.8 GB`, `912 MB`, `6 KB`.
+/// Bytes in a KB: macOS counts storage in thousands, and Windows in 1024s.
+pub const KB: u64 = if WINDOWS { 1024 } else { 1000 }
+
+/// `14.8 GB`, `912 MB`, `6 KB`.
 pub fn size_text(bytes: u64) -> str {
-    if bytes < 1000 { return if bytes == 0 { "Zero KB" } else if bytes == 1 { "1 byte" } else { "$bytes bytes" } }
+    if bytes < KB { return if bytes == 0 { if WINDOWS { "0 bytes" } else { "Zero KB" } } else if bytes == 1 { "1 byte" } else { "$bytes bytes" } }
     let units = ["KB", "MB", "GB", "TB", "PB"]
     let unit: u64 = 0
-    let whole: u64 = 1000
-    while unit < 4 && bytes >= whole * 1000 - whole / 2 { whole *= 1000; unit += 1 }
+    let whole: u64 = KB
+    while unit < 4 && bytes >= whole * KB - whole / 2 { whole *= KB; unit += 1 }
     // KB are shown whole, MB and GB with one digit, TB with two.
     let scale: u64 = if unit == 0 { 1 } else if unit < 3 { 10 } else { 100 }
-    let n = (bytes / (whole / 1000) * scale + 500) / 1000
+    let n = (bytes / (whole / KB) * scale + KB / 2) / KB
     let out = ""
     out.push_u64(n / scale)
     let part = n % scale

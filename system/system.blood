@@ -1,5 +1,5 @@
-/// What Platelet asks of macOS. Paths cross as bytes, because a file name need not be text.
-namespace plat.mac
+/// What Platelet asks of macOS or Windows. Paths cross as bytes, because a file name need not be text.
+namespace plat.system
 
 pub extern service Native {
     fn open_pipe(mut writer: u64) -> i64 = "plat_open_pipe"
@@ -36,6 +36,16 @@ pub extern service Native {
     fn setting(key: [u8]) -> u64 = "plat_setting"
     fn set_setting(key: [u8], value: [u8]) = "plat_set_setting"
     fn exit() = "plat_exit"
+    @target(os: "windows")
+    fn take_news() -> bool = "plat_take_news"
+    @target(os: "windows")
+    fn titlebar(height: f64, rects: [f32]) = "plat_titlebar"
+    @target(os: "windows")
+    fn icon(path: [u8], folder: bool, own: bool, px: u64, mut out: [u8]) -> u64 = "plat_icon"
+    @target(os: "windows")
+    fn elevate() -> bool = "plat_elevate"
+    @target(os: "windows")
+    fn elevated() -> bool = "plat_elevated"
 }
 
 /// Something that happened outside the window's own input.
@@ -292,3 +302,23 @@ pub fn set_setting(key: str, value: str) needs { Native } { Native.set_setting(k
 
 /// Ends the app now, even while a read is stuck on a dead volume.
 pub fn exit() needs { Native } { Native.exit() }
+
+/// Whether anything has happened since this was last asked, on Windows. A Mac watches a pipe.
+pub fn take_news() -> bool needs { Native } { if std.os.target_os() == 2u8 { Native.take_news() } else { false } }
+
+/// Lets the top of the window move it, except where `rects` (x, y, w, h each) take clicks.
+pub fn titlebar(height: f32, rects: Vec<f32>) needs { Native } { if std.os.target_os() == 2u8 { Native.titlebar(height.to_f64(), rects.view_of()) } }
+
+/// An icon at about `px` pixels, as RGBA, and how many pixels it has each way, or 0. `own` asks for
+/// this very item's icon, and otherwise the one for things like it.
+pub fn icon(path: str, folder: bool, own: bool, px: u64) -> (Vec<u8>, u64) needs { Native } {
+    let out = Vec.filled<u8>(256 * 256 * 4, 0u8)
+    let side: u64 = 0
+    if std.os.target_os() == 2u8 { side = Native.icon(path, folder, own, px, mut out[..]) }
+    out.truncate(side * side * 4)
+    (out, side)
+}
+
+/// Opens the app again as administrator, which on Windows can read every folder.
+pub fn elevate() -> bool needs { Native } { if std.os.target_os() == 2u8 { Native.elevate() } else { false } }
+pub fn elevated() -> bool needs { Native } { if std.os.target_os() == 2u8 { Native.elevated() } else { false } }

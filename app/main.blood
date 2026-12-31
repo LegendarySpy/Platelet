@@ -1,22 +1,22 @@
 namespace plat.app
 
 /// Everything the window starts with, before anything is scanned.
-pub fn fresh_state(live: bool, home: str, support: str, wake_fd: i32) -> State needs { plat.mac.Native, std.sys.Clock } {
-    let system = plat.mac.look()
+pub fn fresh_state(live: bool, home: str, support: str, wake_fd: i32) -> State needs { plat.system.Native, std.sys.Clock } {
+    let system = plat.system.look()
     let wall = std.sys.Clock.wall()
     State {
         wake_fd, live, home: home.clone(), support: support.clone()
         now: seconds(wall), zone: try { std.sys.Clock.zone_offset(wall)? } catch { _ => 0 }
-        system, look: Look.of(system.dark, system.contrast), volumes: plat.mac.volumes()
+        system, look: Look.of(system.dark, system.contrast), volumes: plat.system.volumes()
         g: blank(), root: std.bytes.Bytes.new(), stamp: plat.Stamp {}, begun: plat.Stamp {}
-        changed: Map.new<Vec<u8>, bool>(), open: Map.new<u32, bool>(), map: Treemap.empty(), query: plat.Query {}
+        changed: Map.new<Vec<u8>, bool>(), open: Map.new<u32, bool>(), icons: Map.new<str, ui.ImageId>(), map: Treemap.empty(), query: plat.Query {}
     }
 }
 
 fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window_with(ui.app.MAIN, "Platelet", ui.app.WindowSpec {
         kind: .Standard {
-            initial_size: ui.Size { w: s.win.w, h: s.win.h }, min: .Some(ui.Size { w: 760.0, h: 460.0 })
+            initial_size: ui.Size { w: s.win.w, h: s.win.h }, min: .Some(ui.Size { w: if plat.WINDOWS { 900.0 } else { 760.0 }, h: 460.0 })
             toolbar: .Unified { sidebar_w: if s.side_on { s.side_w } else { 0.0 } }
         }
         theme: if s.system.dark { .Dark } else { .Light }
@@ -24,29 +24,32 @@ fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     })
     sh.on_change { w => .Window(w) }
     sh.on_quit(.Closed)
-    sh.fd(s.wake_fd, .Wake)
+    if !plat.WINDOWS { sh.fd(s.wake_fd, .Wake) }
     if s.menu_at is .Some(_) { sh.every("menu", std.time.millis(5), .OpenMenu) }
     if s.map.aim is .Some(_) { sh.every("zoom", std.time.millis(8), .Zoom) }
     if s.saver is .Some(_) { sh.every("save", std.time.millis(30), .SaveMore) }
     if !s.changed.is_empty() || s.missed { sh.every("changes", std.time.seconds(10), .Refresh) }
 }
 
-fn restore(mut s: State) needs { plat.mac.Native } {
-    s.side_on = plat.mac.setting("Sidebar") != "off"
-    s.info_on = plat.mac.setting("Details") == "on"
-    s.legend_on = plat.mac.setting("Legend") == "on"
-    s.keep_index = plat.mac.setting("RememberScans") != "off"
-    let w = (try { std.text.parse_u64(plat.mac.setting("SidebarWidth"))? } catch { _ => 250 }).to_f32()
+fn restore(mut s: State) needs { plat.system.Native } {
+    s.side_on = plat.system.setting("Sidebar") != "off"
+    s.info_on = plat.system.setting("Details") == "on"
+    s.legend_on = plat.system.setting("Legend") == "on"
+    s.keep_index = plat.system.setting("RememberScans") != "off"
+    let w = (try { std.text.parse_u64(plat.system.setting("SidebarWidth"))? } catch { _ => 250 }).to_f32()
     if w >= 180.0 && w <= 420.0 { s.side_w = w }
 }
 
+pub fn home_folder() -> str needs { std.sys.Env } { std.sys.Env.var(if plat.WINDOWS { "USERPROFILE" } else { "HOME" }) ?? plat.SEP }
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, ui.WindowHost, plat.mac.Native } {
-        let (reader, writer) = plat.mac.open_pipe()
-        let home = std.sys.Env.var("HOME") ?? "/"
-        let support = "$home/Library/Application Support/Platelet"
-        try { std.sys.Fs.make_dir_all(support)?; std.sys.Fs.create_dir_mode("$support/Index", 0o700)? } catch { _ => () }
-        let s = fresh_state(true, home, "$support/Index", reader)
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders, ui.WindowHost, plat.system.Native } {
+        let (reader, writer) = plat.system.open_pipe()
+        let home = home_folder()
+        let support = if plat.WINDOWS { "${std.sys.Env.var("LOCALAPPDATA") ?? home}\\Platelet" } else { "$home/Library/Application Support/Platelet" }
+        let index = "$support${plat.SEP}Index"
+        try { std.sys.Fs.make_dir_all(support)?; std.sys.Fs.create_dir_mode(index, 0o700)? } catch { _ => () }
+        let s = fresh_state(true, home, index, reader)
         restore(mut s)
         let a = Lane.new()
         let b = Lane.new()
@@ -94,22 +97,32 @@ pub fn Lane.give(l: Lane, gen: u32, mut jobs: Vec<plat.Job>) {
 }
 
 /// One message, with the scanners' news before it and their orders after it.
-pub fn turn_over(mut s: State, a: Lane, b: Lane, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { plat.mac.Native, std.sys.Fs, std.sys.Clock } {
+pub fn turn_over(mut s: State, a: Lane, b: Lane, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { plat.system.Native, std.sys.Fs, std.sys.Clock } {
     if m is .Wake { a.take(mut s.scanned); b.take(mut s.looked) }
     update(mut s, move m, mut cmds)
     a.give(s.gen, mut s.to_scan)
     b.give(s.side_gen, mut s.to_look)
 }
 
-fn run(mut s: State, a: Lane, b: Lane) needs { ui.WindowHost, plat.mac.Native, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+fn run(mut s: State, a: Lane, b: Lane) needs { ui.WindowHost, plat.system.Native, std.sys.Fs, std.sys.Clock, std.sys.Env } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     let args = std.os.args()
-    let first = if args.len() > 0 && args[0].starts_with("/") { args[0].clone() } else { plat.mac.setting("LastFolder") }
+    let first = if args.len() > 0 && is_whole(args[0]) { args[0].clone() } else { plat.system.setting("LastFolder") }
     let adopted = false
+    let gripped: Vec<f32> = []
     while r.next(mut s, shell, |_w, s, mut v| draw(s, mut v), |mut s, move m, mut c| turn_over(mut s, a, b, move m, mut c)) {
+        if plat.WINDOWS && adopted {
+            // Nothing can watch the pipe there. News ends the wait instead, and is taken here.
+            if plat.system.take_news() { let _ = r.send(mut s, ui.app.MAIN, .Wake, |mut s, move m, mut c| turn_over(mut s, a, b, move m, mut c)) }
+            let came = false
+            let _ = r.with_window(ui.app.MAIN, |mut w| { came = load_icons(mut s, mut w) })
+            if came { r.invalidate(ui.app.MAIN) }
+            let grips = click_rects(s)
+            if grips != gripped { plat.system.titlebar(BAR_H, grips); gripped = grips }
+        }
         if adopted { continue }
-        adopted = plat.mac.adopt(menu_bar())
+        adopted = plat.system.adopt(menu_bar())
         if first != "" { show_root(mut s, bytes_of(first)) }
         a.give(s.gen, mut s.to_scan)
         b.give(s.side_gen, mut s.to_look)
@@ -119,5 +132,8 @@ fn run(mut s: State, a: Lane, b: Lane) needs { ui.WindowHost, plat.mac.Native, s
         r.invalidate_all()
     }
 }
+
+/// A path from the top of a disk, and not an option.
+fn is_whole(path: str) -> bool { path.starts_with(plat.SEP) || (plat.WINDOWS && path.len() > 2 && path[1..3] == ":\\") }
 
 pub fn seconds(t: std.time.Timestamp) -> i64 { t.ns / 1_000_000_000 }

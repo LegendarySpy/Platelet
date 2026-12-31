@@ -1,0 +1,47 @@
+/// Paths as the system writes them: `/Users/me` on macOS and `C:\Users\me` on Windows, where
+/// capital letters make no difference.
+namespace plat
+
+pub const WINDOWS: bool = std.os.target_os() == 2u8
+pub const SEP: str = if WINDOWS { "\\" } else { "/" }
+
+@inline pub fn is_sep(c: u8) -> bool { c == '/' || (WINDOWS && c == '\\') }
+
+/// The same name or path.
+pub fn same(a: [u8], b: [u8]) -> bool {
+    if !WINDOWS || a.len() != b.len() { return std.bytes.eq(a, b) }
+    for i in 0..a.len() {
+        if std.text.ascii_lower(a[i]) != std.text.ascii_lower(b[i]) && !(is_sep(a[i]) && is_sep(b[i])) { return false }
+    }
+    true
+}
+
+/// Where the next name in `p` ends, from `i` on.
+pub fn name_end(p: [u8], i: u64) -> u64 {
+    let end = i
+    while end < p.len() && !is_sep(p[end]) { end += 1 }
+    end
+}
+
+/// `p` is `dir` or somewhere inside it.
+pub fn under(p: [u8], dir: [u8]) -> bool {
+    p.len() >= dir.len() && same(p[..dir.len()], dir) && (p.len() == dir.len() || is_sep(p[dir.len()]) || is_sep(dir[dir.len() - 1]))
+}
+
+/// The top of a disk: `/`, `C:\` or `\\server\share`.
+pub fn is_top(p: [u8]) -> bool {
+    if !WINDOWS { return p.len() == 1 && p[0] == '/' }
+    if p.len() == 3 && p[1] == ':' { return true }
+    if p.len() < 5 || !is_sep(p[0]) || !is_sep(p[1]) { return false }
+    let server = name_end(p, 2)
+    server < p.len() && name_end(p, server + 1) >= p.len() - 1
+}
+
+/// The folder `p` is in, without a separator at its end unless it is the top of a disk.
+pub fn parent_path(p: [u8]) -> [u8] from { p } {
+    if is_top(p) { return p }
+    let end = p.len()
+    while end > 1 && !is_sep(p[end - 1]) { end -= 1 }
+    if end > 1 && !is_top(p[..end]) { end -= 1 }
+    p[..end]
+}

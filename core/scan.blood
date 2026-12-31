@@ -9,8 +9,9 @@ const FD_RESERVE: u64 = 256u64
 
 /// Four threads get the most out of folders macOS has in memory. With more, it spends its time on
 /// its own locks. When it has to fetch them, more threads keep more requests waiting on the disk.
-const FEWEST_WORKERS: u64 = 4
-const MOST_WORKERS: u64 = 8
+/// Windows gains from every thread, whether it reads from memory or the disk.
+const FEWEST_WORKERS: u64 = if WINDOWS { 16 } else { 4 }
+const MOST_WORKERS: u64 = if WINDOWS { 16 } else { 8 }
 
 /// How many threads to go on with, when `workers` used `cpu` of the last `wall`. Threads that are
 /// mostly running are reading from memory, and ones that are mostly waiting, from the disk.
@@ -24,8 +25,9 @@ pub fn next_workers(workers: u64, cpu: u64, wall: u64, cores: u64) -> u64 {
 priv fn cpu_ns() -> u64 needs { std.os.Libc } { provide { std.sys.HostTelemetry.Live } { std.sys.HostTelemetry.sample().proc_cpu_ns } }
 
 pub enum Job {
-    /// Walk everything below the area's root.
-    Tree { gen: u32, area: Area }
+    /// Walk everything below the area's root. `links` asks Windows how many names each file has, for
+    /// a walk that will be put into a bigger tree. A walk of its own finds out by comparing.
+    Tree { gen: u32, area: Area, links: bool = false }
     /// Walk everything below these folders of the area. The first carries ticket 1.
     Fill { gen: u32, area: Area, dirs: Vec<Stale> }
     /// Read only the folders named, without descending.
@@ -51,12 +53,21 @@ pub struct Step { pub sinks: Vec<bdu.TreeSink>, pub tickets: u32 }
 /// One folder read again. `gone` when it could not be opened any more.
 pub struct Listing { pub node: bdu.NodeId, pub path: std.bytes.Bytes, pub sink: bdu.TreeSink, pub gone: bool }
 
-priv fn options(a: Area) -> bdu.ScanOpts {
+priv fn options(a: Area) -> bdu.ScanOpts needs { Folders } {
     let opts = bdu.ScanOpts.default()
     opts.one_file_system = !a.cross
     opts.excludes = skip_globs(std.text.from_utf8_lossy(a.root.view_of()), a.skip)
     opts.stat_workers = 1
+    if std.os.target_os() == 2u8 { opts.count_links = !Folders.links(a.root.view_of()) }
     opts
+}
+
+/// A sink for one thread. Windows says which file a name belongs to but not how many names there
+/// are, so there every file keeps its number until `file` has compared them.
+priv fn new_sink(opts: bdu.ScanOpts) -> bdu.TreeSink {
+    let own = opts.clone_opts()
+    own.track_inodes = std.os.target_os() == 2u8 && !own.count_links
+    bdu.TreeSink.new(own)
 }
 
 /// The walk of a folder somewhere below the area's root. Skipped paths still match from that root.
@@ -89,25 +100,56 @@ priv fn skip_globs(root: str, skip: Vec<str>) -> Vec<walk.Glob> {
 /// What a walking thread hands over: folders it has read, and at its end the ones it leaves unread.
 priv enum Part { Read { sink: bdu.TreeSink }, Left { jobs: Vec<walk.DirJob> } }
 
+/// Ends a folder and makes a job of each folder found in it.
+priv fn hand_out(sh: (std.sync.Channel<walk.DirJob>, std.sync.Atomic<u64>, std.sync.Atomic<u32>, std.sync.Atomic<u32>, walk.StealConfig), mut job: walk.DirJob, mut ws: bdu.WorkerScratch, mut sink: bdu.TreeSink) {
+    let n = ws.subdirs.len()
+    let first: u32 = if n > 0 { walk.StealShared.alloc_tickets(sh, n.to_u32()) } else { 0 }
+    ws.child_jobs.clear()
+    for k in 0..n {
+        let d = ws.subdirs[k]
+        let ticket = first + k.to_u32()
+        sink.on_child_ticket(d.sink_idx, ticket)
+        let from = d.name_off.to_u64()
+        let child = walk.DirJob.child(job, ticket, d.entry_ord, ws.subdir_names.view_range(from, from + d.name_len.to_u64()), d.dev, d.pre_own_dsize, d.need_own_stat)
+        child.known_ino = d.ino
+        ws.child_jobs.push(move child)
+    }
+    sink.end_dir(job, n.to_u32(), first)
+}
+
 /// One thread of a walk. It runs until there is nothing left to read or `halt` is set.
 priv fn work(
-    opts: bdu.ScanOpts, root_dev: u64,
-    sh: (std.sync.Channel<walk.DirJob>, std.sync.Atomic<u64>, std.sync.Atomic<u32>, std.sync.Atomic<u32>, walk.StealConfig),
+    opts: bdu.ScanOpts, root_dev: u64, links: bool, sh: (std.sync.Channel<walk.DirJob>, std.sync.Atomic<u64>, std.sync.Atomic<u32>, std.sync.Atomic<u32>, walk.StealConfig),
     halt: std.sync.Atomic<u32>, parts: std.sync.Channel<Part>,
-) needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys } {
+) needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys, plat.Folders } {
     let w = walk.StealWorker.new(0)
     let ws = bdu.WorkerScratch.new()
-    let sink = bdu.TreeSink.new(opts.clone_opts())
+    let pages = if std.os.target_os() == 2u8 { Pages.new() } else { Pages { raw: [], recs: [], names: [] } }
+    let sink = new_sink(opts)
     let since = std.perf.now_ns()
     let rest: Option<walk.ActiveDirJob> = loop (cur: Option<walk.ActiveDirJob> = .None) {
         if halt.load(std.sync.Ordering.Relaxed) != 0 { sh.0.close(); break move cur }
         let now = std.perf.now_ns()
         if now - since >= STEP_NS && !sink.spans.is_empty() {
             let _ = parts.send(Part.Read { sink: move sink })
-            sink = bdu.TreeSink.new(opts.clone_opts())
+            sink = new_sink(opts)
             since = now
         }
         let .Some(next) = w.next_job(sh, move cur, || {}) else { break .None }
+        if std.os.target_os() == 2u8 {
+            let walk.ActiveDirJob { job, parent_dir } = move next
+            if move parent_dir is .Some(up) { std.os.DirFd.close_quiet(move up) }
+            let own = bdu.RawDirMeta { own_dsize: 0, own_asize: 0, dev: root_dev, mtime: 0, read_err: false, ino: job.known_ino }
+            if !read_folder(job, own, links, mut pages, mut ws, mut sink) {
+                if walk.StealWorker.finish_failed_dir(sh) { break .None }
+                continue(.None)
+            }
+            hand_out(sh, mut job, mut ws, mut sink)
+            // Folders are opened by their whole path here, so no parent is kept open.
+            let (over, next) = w.dispatch_children(sh, job.depth, std.os.DirFd.from_raw(-1), mut ws.child_jobs)
+            if over { break move next }
+            continue(move next)
+        }
         let (job, opened) = open_job(move next)
         match move opened {
             .Err(code) => {
@@ -121,19 +163,7 @@ priv fn work(
                     own = try { bdu.stat_open_dir(dir, mut ws.stx, true)? } catch { std.os.Errno { code } => bdu.RawDirMeta { read_err: true, errno_code: code, ..own } }
                 }
                 let _ = bdu.walk_dir_into<bdu.TreeSink>(opts, dir, mut job, root_dev, own, mut ws, mut sink)
-                let n = ws.subdirs.len()
-                let first: u32 = if n > 0 { walk.StealShared.alloc_tickets(sh, n.to_u32()) } else { 0 }
-                ws.child_jobs.clear()
-                for k in 0..n {
-                    let d = ws.subdirs[k]
-                    let ticket = first + k.to_u32()
-                    sink.on_child_ticket(d.sink_idx, ticket)
-                    let from = d.name_off.to_u64()
-                    let child = walk.DirJob.child(job, ticket, d.entry_ord, ws.subdir_names.view_range(from, from + d.name_len.to_u64()), d.dev, d.pre_own_dsize, d.need_own_stat)
-                    child.known_ino = d.ino
-                    ws.child_jobs.push(move child)
-                }
-                sink.end_dir(job, n.to_u32(), first)
+                hand_out(sh, mut job, mut ws, mut sink)
                 let (over, next) = w.dispatch_children(sh, job.depth, move dir, mut ws.child_jobs)
                 if over { break move next }
                 continue(move next)
@@ -159,9 +189,9 @@ priv fn open_job(move a: walk.ActiveDirJob) -> (walk.DirJob, Result<std.os.DirFd
 /// Walks everything below `seeds`, sending steps as it goes, until done or out of date. The threads
 /// only stop early to become more or fewer.
 priv fn walk_all(
-    move seeds: Vec<walk.DirJob>, next_ticket: u32, opts: bdu.ScanOpts, root_dev: u64, cores: u64,
+    move seeds: Vec<walk.DirJob>, next_ticket: u32, opts: bdu.ScanOpts, root_dev: u64, links: bool, cores: u64,
     gen: u32, out: std.sync.Channel<Found>, newest: std.sync.Atomic<u32>, wake_fd: i32,
-) needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys } {
+) needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys, plat.Folders } {
     let pending = move seeds
     let ticket = next_ticket
     let workers = if cores < FEWEST_WORKERS { cores } else { FEWEST_WORKERS }
@@ -171,7 +201,7 @@ priv fn walk_all(
         let sh = walk.StealShared.new(mut pending, ticket, workers, 0)
         let now_on = workers
         scope {
-            let team = fork { std.tasks.run_workers<()>(now_on, |_k: u64| -> () { work(opts, root_dev, sh, halt, parts) }) }
+            let team = fork { std.tasks.run_workers<()>(now_on, |_k: u64| -> () { work(opts, root_dev, links, sh, halt, parts) }) }
             let busy = now_on
             let sinks: Vec<bdu.TreeSink> = []
             let wall = std.perf.now_ns()
@@ -212,25 +242,28 @@ priv fn walk_all(
 }
 
 /// Reads one folder's own entries.
-priv fn list_one(d: Stale, a: Area, opts: bdu.ScanOpts, mut ws: bdu.WorkerScratch) -> Listing needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys } {
-    let sink = bdu.TreeSink.new(opts.clone_opts())
+priv fn list_one(d: Stale, a: Area, opts: bdu.ScanOpts, mut ws: bdu.WorkerScratch) -> Listing needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys, plat.Folders } {
+    let sink = new_sink(opts)
     let probe = bdu.probe_root_bytes_with_hook<bdu.NoOpenHook>(d.path.view_of(), opts, true, bdu.NoOpenHook {})
     let gone = !probe.can_open_dir
     if !gone {
         let job = job_below(a, d.path, probe)
-        try {
+        let own = bdu.RawDirMeta { own_dsize: if WINDOWS { 0 } else { probe.own_d }, own_asize: if WINDOWS { 0 } else { probe.own_a }, dev: probe.root_dev, mtime: probe.mtime, read_err: false, ino: probe.root_ino }
+        if std.os.target_os() == 2u8 {
+            gone = !read_folder(job, own, true, mut Pages.new(), mut ws, mut sink)
+            if !gone { sink.end_dir(job, 0u32, 0u32) }
+        } else { try {
             let dir = std.os.DirFd.open_dir_nofollow_bytes(d.path.view_of())?
-            let own = bdu.RawDirMeta { own_dsize: probe.own_d, own_asize: probe.own_a, dev: probe.root_dev, mtime: probe.mtime, read_err: false, ino: probe.root_ino }
             let _ = bdu.walk_dir_into<bdu.TreeSink>(opts, dir, mut job, probe.root_dev, own, mut ws, mut sink)
             std.os.DirFd.close_quiet(move dir)
             sink.end_dir(job, 0u32, 0u32)
-        } catch { std.os.Errno { .. } => { gone = true } }
+        } catch { std.os.Errno { .. } => { gone = true } } }
     }
     Listing { node: d.node, path: d.path.clone(), sink, gone }
 }
 
 /// Reads the entries of many folders, some at a time.
-pub fn list_all(dirs: Vec<Stale>, a: Area) -> Vec<Listing> needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys } {
+pub fn list_all(dirs: Vec<Stale>, a: Area) -> Vec<Listing> needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys, plat.Folders } {
     let opts = options(a)
     let next = std.sync.Atomic.new<u64>(0)
     let threads = if dirs.len() < FEWEST_WORKERS { 1 } else { FEWEST_WORKERS }
@@ -251,22 +284,30 @@ pub fn list_all(dirs: Vec<Stale>, a: Area) -> Vec<Listing> needs { std.tasks.Tas
 }
 
 /// One byte on `fd` turns the window's loop. A full pipe already has a wake waiting in it.
-priv fn wake(fd: i32) needs { std.os.Libc } {
+priv fn wake(fd: i32) needs { std.os.Libc, Folders } {
+    if std.os.target_os() == 2u8 { Folders.wake(); return }
     try { std.os.write_raw_all(fd, [1])? } catch { std.os.Errno { .. } => () }
 }
 
 /// Runs jobs until `Quit`. A job stops early when `newest` moves past its generation. A byte
 /// on `wake_fd` tells the window that `out` has something for it.
-pub fn run_scanner(jobs: std.sync.Channel<Job>, out: std.sync.Channel<Found>, newest: std.sync.Atomic<u32>, wake_fd: i32) needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys } {
+pub fn run_scanner(jobs: std.sync.Channel<Job>, out: std.sync.Channel<Found>, newest: std.sync.Atomic<u32>, wake_fd: i32) needs { std.tasks.Tasks, std.os.Libc, walk.DarwinBulkSys, plat.Folders } {
     let cores = walk.compute_fd_plan_reserved(0u64, FD_RESERVE).workers
     loop {
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => return }
         match move job {
             .Quit => return
-            .Tree { gen, area } => {
+            .Tree { gen, area, links } => {
                 let (tree, sc) = bdu.Scanner.start_bytes(area.root.view_of(), options(area))
+                if WINDOWS {
+                    // Folders count for nothing there, and the top one is no exception.
+                    tree.nodes[0].dsize = 0
+                    tree.nodes[0].asize = 0
+                    tree.dirs[0].own_dsize = 0
+                    tree.dirs[0].own_asize = 0
+                }
                 let _ = out.send(Found.Begin { gen, tree })
-                walk_all(move sc.pending, sc.next_ticket, sc.opts, sc.root_dev, cores, gen, out, newest, wake_fd)
+                walk_all(move sc.pending, sc.next_ticket, sc.opts, sc.root_dev, links, cores, gen, out, newest, wake_fd)
                 let _ = out.send(Found.Done { gen })
             }
             .Fill { gen, area, dirs } => {
@@ -281,7 +322,7 @@ pub fn run_scanner(jobs: std.sync.Channel<Job>, out: std.sync.Channel<Found>, ne
                     seed.ticket = k.to_u32() + 1
                     seeds.push(move seed)
                 }
-                walk_all(move seeds, dirs.len().to_u32() + 1, opts, root_dev, cores, gen, out, newest, wake_fd)
+                walk_all(move seeds, dirs.len().to_u32() + 1, opts, root_dev, true, cores, gen, out, newest, wake_fd)
                 let _ = out.send(Found.Done { gen })
             }
             .List { gen, area, dirs } => { let _ = out.send(Found.Listed { gen, dirs: list_all(dirs, area) }) }

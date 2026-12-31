@@ -7,7 +7,7 @@ pub struct Growing { pub tree: bdu.Tree, pub got: Arrivals = Arrivals {} }
 
 /// Where a walk's listings go: `tickets[k]` is the folder whose listing carries ticket `k`, or the
 /// root while that folder is still unknown.
-pub struct Arrivals { pub tickets: Vec<bdu.NodeId> = [bdu.ROOT_ID], pub early: Vec<Early> = [] }
+pub struct Arrivals { pub tickets: Vec<bdu.NodeId> = [bdu.ROOT_ID], pub early: Vec<Early> = [], pub files: std.Map<u64, bdu.NodeId> = std.Map.new<u64, bdu.NodeId>() }
 
 /// Listings for `dirs`, the first with ticket 1.
 pub fn Arrivals.of(dirs: Vec<bdu.NodeId>) -> Arrivals {
@@ -75,7 +75,7 @@ pub fn nearest_live(t: bdu.Tree, id: bdu.NodeId) -> bdu.NodeId {
 pub fn child_named(t: bdu.Tree, dir: bdu.NodeId, name: [u8]) -> Option<bdu.NodeId> {
     for c in kids(t, dir) {
         let n = t.nodes[at(c)]
-        if n.name_len.to_u64() == name.len() && is_live(n) && std.bytes.eq(name_bytes(t, c), name) { return .Some(c) }
+        if n.name_len.to_u64() == name.len() && is_live(n) && same(name_bytes(t, c), name) { return .Some(c) }
     }
     .None
 }
@@ -83,13 +83,12 @@ pub fn child_named(t: bdu.Tree, dir: bdu.NodeId, name: [u8]) -> Option<bdu.NodeI
 /// The entry at absolute `path`, if the tree holds it.
 pub fn find(t: bdu.Tree, path: [u8]) -> Option<bdu.NodeId> {
     let root: [u8] = t.root_path
-    if path.len() < root.len() || !std.bytes.eq(path[..root.len()], root) { return .None }
+    if !under(path, root) { return .None }
     let i = root.len()
-    if i < path.len() && root[i - 1] != '/' && path[i] != '/' { return .None }
     let cur = bdu.ROOT_ID
     while i < path.len() {
-        if path[i] == '/' { i += 1; continue }
-        let end = path.find_byte(i, path.len(), '/')
+        if is_sep(path[i]) { i += 1; continue }
+        let end = name_end(path, i)
         let .Some(next) = child_named(t, cur, path[i..end]) else { return .None }
         cur = next
         i = end
@@ -153,6 +152,10 @@ pub fn file(mut t: bdu.Tree, mut got: Arrivals, move step: Step) {
         let dir = got.tickets[ticket.to_u64()]
         if dir == bdu.ROOT_ID && ticket != 0 { from[w.to_u64()].spans.push(s); continue }
         if !is_live(t.nodes[at(dir)]) { continue }
+        if std.os.target_os() == 2u8 {
+            let (start, n) = { let sp = from[w.to_u64()].sink.spans[s.to_u64()]; (sp.entry_start, sp.entry_len) }
+            match_names(mut t, mut got.files, mut from[w.to_u64()].sink, start, n)
+        }
         let sink = from[w.to_u64()].sink
         let sp = sink.spans[s.to_u64()]
         let before = t.nodes.len()
@@ -162,6 +165,28 @@ pub fn file(mut t: bdu.Tree, mut got: Arrivals, move step: Step) {
     }
     t.rollup_bottom_up(mut sums)
     for e in move from { if !e.spans.is_empty() { got.early.push(move e) } }
+}
+
+/// Finds files that came before under another name, in a listing about to be filed. Windows lists
+/// every file with its number, but a number can only be known to repeat once it does.
+priv fn match_names(mut t: bdu.Tree, mut files: std.Map<u64, bdu.NodeId>, mut sink: bdu.TreeSink, start: u64, n: u64) {
+    let base = t.nodes.len()
+    for k in 0..n {
+        let e = sink.entries[start + k]
+        if e.flags & bdu.PACK_HAS_EXTRA == 0 { continue }
+        let x = sink.extras[e.aux.to_u64()]
+        if x.ino == 0 || x.nlink > 1 || !(bdu.ItemFlags { bits: e.flags & 0xDFFF }.kind() is .File) { continue }
+        let .Some(first) = files.get_cloned(x.ino) else { files.insert(x.ino, bdu.NodeId { raw: (base + k).to_u32() }); continue }
+        sink.extras[e.aux.to_u64()].nlink = 2
+        if at(first) >= base {
+            let other = sink.entries[start + at(first) - base]
+            sink.extras[other.aux.to_u64()].nlink = 2
+        } else if !is_link(t.nodes[at(first)]) {
+            let f = t.nodes[at(first)]
+            let rec = t.hl.get_or_insert(t.intern_dev(x.dev), x.ino, 2, f.dsize, f.asize)
+            let _ = bdu.credit_hardlink_batched(mut t, rec, first, f.parent)
+        }
+    }
 }
 
 /// Shows 0 on every name of an inode except the one its bytes are charged to.

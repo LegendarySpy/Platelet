@@ -10,6 +10,10 @@ pub const INFO_W: f32 = 236.0
 pub const LEGEND_H: f32 = 26.0
 /// Room above the sidebar's rows for the window's own buttons.
 pub const SIDE_TOP: f32 = 52.0
+/// Room the toolbar leaves for the window's own buttons, at the left of it on a Mac when there is
+/// no sidebar to hold them, and at the right on Windows.
+pub const LEFT_ROOM: f32 = if plat.WINDOWS { 10.0 } else { 86.0 }
+pub const RIGHT_ROOM: f32 = if plat.WINDOWS { 150.0 } else { 12.0 }
 
 @derive(Copy, Eq, Show)
 pub enum ColorBy { Kind, Folder, Age, Guard }
@@ -53,13 +57,13 @@ pub enum Task {
     /// Scan a folder from scratch.
     Rescan { path: std.bytes.Bytes }
     /// Look at a folder's contents before it goes to the Trash.
-    Check { path: std.bytes.Bytes, want: plat.mac.Identity }
+    Check { path: std.bytes.Bytes, want: plat.system.Identity }
 }
 
 /// Something the user is being asked about.
 pub enum Ask {
     Nothing
-    Trash { path: std.bytes.Bytes, want: plat.mac.Identity }
+    Trash { path: std.bytes.Bytes, want: plat.system.Identity }
     FullAccess
     Forget
 }
@@ -82,7 +86,7 @@ pub struct State {
 
     pub win: ui.WindowInfo = ui.WindowInfo { w: 1180.0, h: 760.0, scale: 2.0, focused: true }
     pub look: Look
-    pub system: plat.mac.Look
+    pub system: plat.system.Look
     pub page: Page = .Start
     pub side_w: f32 = 250.0
     pub side_on: bool = true
@@ -90,7 +94,7 @@ pub struct State {
     pub legend_on: bool = false
     pub color_by: ColorBy = .Kind
 
-    pub volumes: Vec<plat.mac.Volume> = []
+    pub volumes: Vec<plat.system.Volume> = []
     pub g: plat.Growing
     /// The tree being scanned while an older one is still shown.
     pub fresh: Option<plat.Growing> = .None
@@ -137,6 +141,8 @@ pub struct State {
     pub map: Treemap
 
     pub open: Map<u32, bool>
+    /// What the window holds of the system's icons.
+    pub icons: Map<str, ui.ImageId>
     pub rows: Vec<Row> = []
     pub scroll: f32 = 0.0
 
@@ -156,10 +162,10 @@ pub struct State {
 
     pub disk: u64 = 0
     /// Each with the volume it belongs to.
-    pub snapshots: Vec<(str, plat.mac.Snapshot)> = []
+    pub snapshots: Vec<(str, plat.system.Snapshot)> = []
     pub snapshots_known: Option<bool> = .None
     pub snap_open: Option<u32> = .None
-    pub shared: Vec<plat.mac.Used> = []
+    pub shared: Vec<plat.system.Used> = []
     /// How far the pinch in progress has gone.
     pub pinch: f32 = 0.0
     /// It began with the whole map showing, so closing it further goes to the folder above.
@@ -198,9 +204,12 @@ pub fn State.title_of(s: State, id: bdu.NodeId) -> str {
 pub fn text_of(b: std.bytes.Bytes) -> str { std.text.from_utf8_lossy(b.view_of()) }
 
 pub fn last_part(path: str) -> str {
-    let out = path.clone()
-    for part in path.split("/") { if part != "" { out = part.clone() } }
-    out
+    let p: [u8] = path
+    let end = p.len()
+    while end > 1 && plat.is_sep(p[end - 1]) { end -= 1 }
+    let from = end
+    while from > 0 && !plat.is_sep(p[from - 1]) { from -= 1 }
+    if from < end { path[from..end].clone() } else { path.clone() }
 }
 
 pub fn is_folder(t: bdu.Tree, id: bdu.NodeId) -> bool { t.nodes[plat.at(id)].flags.kind() is .Dir }
@@ -221,8 +230,8 @@ pub fn State.trash_refusal(s: State, id: bdu.NodeId) -> str {
     if id == bdu.ROOT_ID { return "This is the folder being shown." }
     let path = s.path_of(id)
     let note = plat.look_up(path.view_of(), s.home)
-    if note.guard == .System { return "Protected. macOS needs it where it is." }
-    if is_folder(s.g.tree, id) && plat.look_inside(s.g.tree, id, s.home).guard == .System { return "Protected. It holds something macOS needs." }
+    if note.guard == .System { return "Protected. $OS needs it where it is." }
+    if is_folder(s.g.tree, id) && plat.look_inside(s.g.tree, id, s.home).guard == .System { return "Protected. It holds something $OS needs." }
     ""
 }
 

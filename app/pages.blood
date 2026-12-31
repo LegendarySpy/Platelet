@@ -20,7 +20,7 @@ pub fn start(s: State, mut v: ui.View<Msg>) {
                 let d = s.volumes[i]
                 let used = if d.total > d.free { d.total - d.free } else { 0 }
                 v.row_ix(i, ui.Box { align: .Center, gap: 12.0 }) { mut v =>
-                    v.icon("icon", d.path, ui.Size { w: 40.0, h: 40.0 }, ui.IconSpec { kind: .File, tint: .Native {} })
+                    picture(s, mut v, "icon", d.path, true, 40.0)
                     v.col("text", ui.Box { gap: 5.0 }) { mut v =>
                         v.text("name", d.name, v.style(ui.Style { font: medium(13.0) }))
                         meter(s, mut v, if d.total > 0 { used.to_f32() / d.total.to_f32() } else { 0.0 })
@@ -30,7 +30,7 @@ pub fn start(s: State, mut v: ui.View<Msg>) {
                 }
             }
             v.row("more", ui.Box { justify: .Center, gap: 10.0 }) { mut v =>
-                button(s, mut v, "home", "Scan Home Folder", true, .Do(.ScanHome))
+                button(s, mut v, "home", SCAN_HOME, true, .Do(.ScanHome))
                 button(s, mut v, "pick", "Choose Folder\u{2026}", false, .Do(.ScanFolder))
             }
         }
@@ -56,7 +56,7 @@ pub fn details(s: State, mut v: ui.View<Msg>) {
     v.col("info", ui.Box { w: .Fixed(INFO_W), h: .Fill, gap: 14.0, pad: ui.Insets { left: 16.0, top: 16.0, right: 14.0, bottom: 12.0 }, style: v.style(ui.Style { bg: .Some(s.look.bar), clip_children: true }) }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: 1.0, h: 10_000.0 }, fill: s.look.line })
         v.row("head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-            v.icon("icon", text_of(path), ui.Size { w: 36.0, h: 36.0 }, ui.IconSpec { kind: .File, tint: .Native {} })
+            picture(s, mut v, "icon", text_of(path), folder, 36.0)
             v.col("title", ui.Box { gap: 2.0 }) { mut v =>
                 v.text("name", shorten(s.title_of(id), 13.0, true, INFO_W - 78.0), v.style(ui.Style { font: strong(13.0) }))
                 v.text("size", plat.size_text(n.dsize), quiet)
@@ -69,7 +69,7 @@ pub fn details(s: State, mut v: ui.View<Msg>) {
             }
         }
         let why = if s.phase is .Filling { "" } else { s.trash_refusal(id) }
-        let warn = if note.guard == .System { "Protected. macOS needs it where it is." } else if why != "" && id != s.place.node { why } else if note.guard == .Managed { "Better changed in the app that manages it than here." } else if note.guard == .Rebuild { "Can usually be made or downloaded again." } else { "" }
+        let warn = if note.guard == .System { "Protected. $OS needs it where it is." } else if why != "" && id != s.place.node { why.clone() } else if note.guard == .Managed { "Better changed in the app that manages it than here." } else if note.guard == .Rebuild { "Can usually be made or downloaded again." } else { "" }
         if warn != "" {
             v.row("care", ui.Box { gap: 6.0 }) { mut v =>
                 v.system_symbol("mark", if note.guard == .System || why != "" { "lock.fill" } else if note.guard == .Managed { "exclamationmark.triangle" } else { "arrow.triangle.2.circlepath" }, 14.0, 11.0, ui.FACE_REGULAR, .Color { color: s.look.second })
@@ -84,7 +84,7 @@ pub fn details(s: State, mut v: ui.View<Msg>) {
             let when = plat.mtime_of(t, id)
             if when > 0 { fact(s, mut v, "Modified", plat.date_text(when, s.zone)) }
             if plat.is_link(n) { fact(s, mut v, "Hard Link", "Shares its space with another name") }
-            if n.flags.has(bdu.FLAG_DATALESS) { fact(s, mut v, "In the Cloud", "Not on this Mac") }
+            if n.flags.has(bdu.FLAG_DATALESS) { fact(s, mut v, "In the Cloud", "Not on this $COMPUTER") }
         }
         para(s, mut v, "where", text_of(path))
         if s.manager is .Some((_, title)) { button(s, mut v, "manage", title, false, .Do(.Settings)) }
@@ -115,7 +115,7 @@ pub fn storage(s: State, mut v: ui.View<Msg>) {
             v.col("column", ui.Box { w: .Fixed(if wide < PAGE_W { wide } else { PAGE_W }), gap: 26.0 }) { mut v =>
                 if s.volumes.is_empty() { return }
                 space(s, mut v, s.volumes[s.disk])
-                snapshots(s, mut v)
+                if plat.WINDOWS { restore_points(s, mut v) } else { snapshots(s, mut v) }
             }
         }
     }
@@ -131,7 +131,7 @@ fn line_row(s: State, mut v: ui.View<Msg>, name: str, value: str, about: str) {
 }
 
 /// Where the disk's space is, as far as macOS and the scan can say.
-fn space(s: State, mut v: ui.View<Msg>, d: plat.mac.Volume) {
+fn space(s: State, mut v: ui.View<Msg>, d: plat.system.Volume) {
     v.col("space", ui.Box {}) { mut v =>
         v.text("title", d.name, v.style(ui.Style { font: strong(15.0) }))
         v.spacer("gap", .Fixed(1.0), .Fixed(10.0))
@@ -146,19 +146,33 @@ fn space(s: State, mut v: ui.View<Msg>, d: plat.mac.Volume) {
             line_row(s, mut v, "Files Found by the Scan", plat.size_text(s.g.tree.nodes[0].dsize), if s.g.tree.error_count > 0 { "${plat.count_text(s.g.tree.error_count)} folders could not be read and are not counted." } else { "" })
         }
         v.spacer("gap2", .Fixed(1.0), .Fixed(8.0))
-        para(s, mut v, "note", "The map counts the space each file takes. A volume can use more than its files add up to, because snapshots and file system records are not files, or less, because copies made on the same disk share their space until one is changed. macOS does not say how much of the difference each is.")
+        para(s, mut v, "note", if plat.WINDOWS { "The map counts the space each file takes. A disk can use more than its files add up to, because restore points and file system records are not files." } else { "The map counts the space each file takes. A volume can use more than its files add up to, because snapshots and file system records are not files, or less, because copies made on the same disk share their space until one is changed. macOS does not say how much of the difference each is." })
     }
 }
 
-fn role_text(u: plat.mac.Used) -> (str, str) {
+fn role_text(u: plat.system.Used) -> (str, str) {
     match u.role {
         "System" => ("macOS", "The sealed system volume.")
         "Data" => (u.name.clone(), "Your files, apps and settings, with their snapshots.")
+        "Bin" => (u.name.clone(), "Items you have deleted. Empty it to free the space.")
         "VM" => ("Virtual Memory", "Swap files. macOS manages them.")
         "Preboot" => ("Startup Files", "What this Mac needs to start.")
         "Recovery" => ("Recovery", "Tools for repairing or reinstalling macOS.")
         "Update" => ("Update", "Used while installing macOS updates.")
         _ => (u.name.clone(), "")
+    }
+}
+
+fn restore_points(s: State, mut v: ui.View<Msg>) {
+    v.col("restore", ui.Box {}) { mut v =>
+        v.row("title", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text("text", "Restore Points", v.style(ui.Style { font: strong(15.0) }))
+            v.space()
+            button(s, mut v, "disk", "Storage Settings", false, .Do(.DiskUtility))
+            button(s, mut v, "protect", "System Protection", false, .Do(.TimeMachine))
+        }
+        v.spacer("gap", .Fixed(1.0), .Fixed(6.0))
+        para(s, mut v, "note", "A restore point keeps older versions of system files, so Windows can go back to them. System Protection shows how much space they take and can delete them.")
     }
 }
 

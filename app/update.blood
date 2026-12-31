@@ -1,6 +1,10 @@
 /// What each message does.
 namespace plat.app
 
+/// The menus that open from a button.
+@derive(Copy, Eq, Show)
+pub enum Which { View, Filter, All }
+
 pub enum Msg {
     Do(Act)
     Wake
@@ -22,7 +26,7 @@ pub enum Msg {
     Search(str)
     Key { key: ui.KeyIn, mods: ui.Mods }
     OpenMenu
-    Popup { view: bool, x: f32, y: f32 }
+    Popup { which: Which, x: f32, y: f32 }
     ScanVolume { ix: u32 }
     PickSnapshot { ix: u32 }
     Unread
@@ -32,21 +36,21 @@ pub enum Msg {
     Closed
 }
 
-pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { plat.mac.Native, std.sys.Fs, std.sys.Clock } {
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { plat.system.Native, std.sys.Fs, std.sys.Clock } {
     let now = std.perf.now_ns()
     let rearrange = false
     let relist = false
     match move msg {
         .Do(a) => { act(mut s, a, mut cmds); rearrange = true; relist = true }
         .Wake => {
-            plat.mac.drain()
+            plat.system.drain()
             s.now = seconds(std.sys.Clock.wall())
             let main = take_found(mut s)
             let side = take_side(mut s)
             // A growing map is redrawn a few times a second, not on every step.
             let due = !(s.phase is .Filling) || now - s.arranged_ns > 240_000_000
             if (main && due) || side { rearrange = true; relist = true; if s.matches is .Some(_) { find(mut s) } }
-            while plat.mac.next() is .Some(e) {
+            while plat.system.next() is .Some(e) {
                 if e is .Pinch { by, began, x, y } { if pinch(mut s, by, began, x, y) { continue } }
                 happened(mut s, move e, mut cmds)
                 rearrange = true
@@ -76,12 +80,12 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { plat.
         .Key { key, mods } => { press_key(mut s, key, mods, mut cmds); rearrange = true; relist = true }
         .OpenMenu => if s.menu_at.take() is .Some((x, y)) {
             let path = match s.picked() { .Some(id) => s.path_of(id), .None => std.bytes.Bytes.new() }
-            choose(mut s, plat.mac.menu(item_menu(s), path.view_of(), x, y), mut cmds)
+            choose(mut s, plat.system.menu(item_menu(s), path.view_of(), x, y), mut cmds)
             rearrange = true
             relist = true
         }
-        .Popup { view, x, y } => {
-            let n = plat.mac.menu(if view { view_menu(s) } else { filter_menu(s) }, b"", x, y)
+        .Popup { which, x, y } => {
+            let n = plat.system.menu(match which { .View => view_menu(s), .Filter => filter_menu(s), .All => all_menu(s) }, b"", x, y)
             choose(mut s, n, mut cmds)
             rearrange = true
             relist = true
@@ -89,9 +93,11 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { plat.
         .ScanVolume { ix } => { show_root(mut s, bytes_of(s.volumes[ix.to_u64()].path)); rearrange = true; relist = true }
         .PickSnapshot { ix } => { s.snap_open = if s.snap_open == .Some(ix) { .None } else { .Some(ix) }; return }
         .Unread => {
+            if plat.WINDOWS && plat.system.elevated() { plat.system.ask("Some folders could not be read.", "Their sizes are missing from the map. Windows does not let any app read them.", "", 0); return }
             s.ask_id += 1
             s.ask = .FullAccess
-            plat.mac.ask("Some folders could not be read.", "Their sizes are missing from the map. To include them, allow Platelet under Full Disk Access in System Settings, then scan again.", "Open Settings", s.ask_id)
+            if plat.WINDOWS { plat.system.ask("Some folders could not be read.", "Their sizes are missing from the map. Platelet can read them when it runs as administrator.", "Restart as Administrator", s.ask_id); return }
+            plat.system.ask("Some folders could not be read.", "Their sizes are missing from the map. To include them, allow Platelet under Full Disk Access in System Settings, then scan again.", "Open Settings", s.ask_id)
             return
         }
         .Escape => {
@@ -116,13 +122,13 @@ pub fn bytes_of(t: str) -> std.bytes.Bytes {
 }
 
 /// Saves what is not saved and goes at once, even past a scanner stuck on a dead disk.
-fn quit(mut s: State) needs { plat.mac.Native, std.sys.Fs } {
-    plat.mac.set_setting("SidebarWidth", "${s.side_w.to_u64()}")
-    plat.mac.set_setting("Sidebar", if s.side_on { "on" } else { "off" })
-    plat.mac.set_setting("Details", if s.info_on { "on" } else { "off" })
-    plat.mac.set_setting("Legend", if s.legend_on { "on" } else { "off" })
+fn quit(mut s: State) needs { plat.system.Native, std.sys.Fs } {
+    plat.system.set_setting("SidebarWidth", "${s.side_w.to_u64()}")
+    plat.system.set_setting("Sidebar", if s.side_on { "on" } else { "off" })
+    plat.system.set_setting("Details", if s.info_on { "on" } else { "off" })
+    plat.system.set_setting("Legend", if s.legend_on { "on" } else { "off" })
     leave(mut s)
-    plat.mac.exit()
+    plat.system.exit()
 }
 
 priv fn factor(by: f32) -> f64 { let f = 1.0 + by.to_f64(); if f < 0.5 { 0.5 } else if f > 2.0 { 2.0 } else { f } }
@@ -180,9 +186,9 @@ fn uncover(mut s: State) {
 }
 
 /// Something from outside the window.
-fn happened(mut s: State, move e: plat.mac.Event, mut cmds: ui.Cmds<Msg>) needs { plat.mac.Native, std.sys.Fs } {
+fn happened(mut s: State, move e: plat.system.Event, mut cmds: ui.Cmds<Msg>) needs { plat.system.Native, std.sys.Fs } {
     match move e {
-        .Command { tag } => if tag >= 1000 {
+        .Command { tag } => if tag > 2000 { act(mut s, if tag == 2001 { .Back } else { .Forward }, mut cmds) } else if tag >= 1000 {
             let key: ui.KeyIn = match tag { 1123 => .Left, 1124 => .Right, 1125 => .Down, _ => .Up }
             press_key(mut s, key, ui.Mods {}, mut cmds)
         } else { choose(mut s, tag, mut cmds) }
@@ -202,7 +208,7 @@ fn happened(mut s: State, move e: plat.mac.Event, mut cmds: ui.Cmds<Msg>) needs 
                         let why = s.trash_refusal(id)
                         if why == "" { do_trash(mut s, path, want) } else { tell(s, id, why) }
                     } else { moved_on(mut s, path) }
-                    .FullAccess => plat.mac.open_link("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+                    .FullAccess => if plat.WINDOWS { if plat.system.elevate() { quit(mut s) } } else { plat.system.open_link("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") }
                     .Forget => forget(mut s)
                     .Nothing => ()
                 }
@@ -215,29 +221,29 @@ fn happened(mut s: State, move e: plat.mac.Event, mut cmds: ui.Cmds<Msg>) needs 
             s.snapshots_known = .Some(known || s.snapshots_known == .Some(true))
         }
         .Container { volumes, .. } => { s.shared = volumes }
-        .Mounts => { s.volumes = plat.mac.volumes(); if s.disk >= s.volumes.len() { s.disk = 0 } }
+        .Mounts => { s.volumes = plat.system.volumes(); if s.disk >= s.volumes.len() { s.disk = 0 } }
     }
 }
 
 /// A number from a menu: a command or a file kind to filter by.
-fn choose(mut s: State, n: u64, mut cmds: ui.Cmds<Msg>) needs { plat.mac.Native, std.sys.Fs } {
+fn choose(mut s: State, n: u64, mut cmds: ui.Cmds<Msg>) needs { plat.system.Native, std.sys.Fs } {
     if n >= KIND_TAG {
         s.query.kind = if n == KIND_TAG || n - KIND_TAG > plat.KINDS.len() { .None } else { .Some(plat.KINDS[n - KIND_TAG - 1]) }
         find(mut s)
     } else if n > 0 && n < ACTS.len() { act(mut s, ACTS[n], mut cmds) }
 }
 
-fn act(mut s: State, a: Act, mut cmds: ui.Cmds<Msg>) needs { plat.mac.Native, std.sys.Fs } {
+fn act(mut s: State, a: Act, mut cmds: ui.Cmds<Msg>) needs { plat.system.Native, std.sys.Fs } {
     if !s.can(a) { return }
     s.notice = ""
     let id = s.picked() ?? bdu.ROOT_ID
     match a {
         .None => ()
-        .ScanFolder => plat.mac.pick_folder()
+        .ScanFolder => plat.system.pick_folder()
         .ScanHome => show_root(mut s, bytes_of(s.home))
         .Rescan => if !(s.phase is .Refreshing) { if !(s.phase is .Ready) || !catch_up(mut s) { act(mut s, .RescanAll, mut cmds) } }
         .RescanAll => {
-            plat.mac.unwatch()
+            plat.system.unwatch()
             if s.phase is .Partial { s.phase = .Filling; s.g = blank(); s.sel = .None; s.place = plat.Place { node: bdu.ROOT_ID }; s.touch() }
             start_scan(mut s)
         }
@@ -249,12 +255,12 @@ fn act(mut s: State, a: Act, mut cmds: ui.Cmds<Msg>) needs { plat.mac.Native, st
         .Bigger => aim(mut s, aimed(s) * 1.5)
         .Smaller => aim(mut s, aimed(s) / 1.5)
         .Whole => aim(mut s, 1.0)
-        .OpenItem => plat.mac.open(s.path_of(id).view_of())
-        .Reveal => plat.mac.reveal(s.path_of(id).view_of())
-        .QuickLook => plat.mac.quick_look(s.path_of(id).view_of(), true, picked_rect(s))
-        .GetInfo => { let _ = plat.mac.info(s.path_of(id).view_of()) }
-        .CopyFile => { plat.mac.copy_file(s.path_of(id).view_of()); s.notice = "Copied \u{201C}${s.title_of(id)}\u{201D}" }
-        .CopyPath => { plat.mac.copy_path(s.path_of(id).view_of()); s.notice = "Copied path" }
+        .OpenItem => plat.system.open(s.path_of(id).view_of())
+        .Reveal => plat.system.reveal(s.path_of(id).view_of())
+        .QuickLook => plat.system.quick_look(s.path_of(id).view_of(), true, picked_rect(s))
+        .GetInfo => { let _ = plat.system.info(s.path_of(id).view_of()) }
+        .CopyFile => { plat.system.copy_file(s.path_of(id).view_of()); s.notice = "Copied \u{201C}${s.title_of(id)}\u{201D}" }
+        .CopyPath => { plat.system.copy_path(s.path_of(id).view_of()); s.notice = "Copied path" }
         .RescanFolder => add_task(mut s, Task.Rescan { path: s.path_of(id) })
         .Trash => trash_picked(mut s)
         .PutBack => put_back(mut s)
@@ -269,31 +275,31 @@ fn act(mut s: State, a: Act, mut cmds: ui.Cmds<Msg>) needs { plat.mac.Native, st
         .ByAge => s.color_by = .Age
         .ByGuard => s.color_by = .Guard
         .Snapshots => show_disk(mut s)
-        .DiskUtility => plat.mac.open_app("com.apple.DiskUtility")
-        .TimeMachine => plat.mac.open_link("x-apple.systempreferences:com.apple.Time-Machine-Settings.extension")
+        .DiskUtility => if plat.WINDOWS { plat.system.open_link("ms-settings:storagesense") } else { plat.system.open_app("com.apple.DiskUtility") }
+        .TimeMachine => plat.system.open_link(if plat.WINDOWS { "SystemPropertiesProtection.exe" } else { "x-apple.systempreferences:com.apple.Time-Machine-Settings.extension" })
         .KeepIndex => {
             s.keep_index = !s.keep_index
-            plat.mac.set_setting("RememberScans", if s.keep_index { "on" } else { "off" })
+            plat.system.set_setting("RememberScans", if s.keep_index { "on" } else { "off" })
             if s.keep_index { save(mut s) } else { forget(mut s) }
         }
         .ForgetIndex => {
             s.ask_id += 1
             s.ask = .Forget
-            plat.mac.ask("Forget saved scans?", "Platelet keeps the names, sizes and dates it found so a folder opens at once next time. Your files are not touched.", "Forget", s.ask_id)
+            plat.system.ask("Forget saved scans?", "Platelet keeps the names, sizes and dates it found so a folder opens at once next time. Your files are not touched.", "Forget", s.ask_id)
         }
-        .Settings => if s.manager is .Some((opens, _)) { if opens.starts_with("x-apple") { plat.mac.open_link(opens) } else { plat.mac.open_app(opens) } }
+        .Settings => if s.manager is .Some((opens, _)) { if is_settings(opens) { plat.system.open_link(opens) } else { plat.system.open_app(opens) } }
         .AllSizes | .Over10M | .Over100M | .Over1G | .Under1M => { set_size(mut s.query, a); find(mut s) }
         .AnyAge | .ThisWeek | .ThisMonth | .ThisYear | .OverYear => { set_age(mut s.query, a); find(mut s) }
     }
 }
 
-fn show_disk(mut s: State) needs { plat.mac.Native } {
+fn show_disk(mut s: State) needs { plat.system.Native } {
     s.page = .Storage
     s.snapshots.clear()
     s.shared.clear()
     s.snap_open = .None
     s.snapshots_known = .None
-    s.volumes = plat.mac.volumes()
+    s.volumes = plat.system.volumes()
     // The volume the scanned folder is on, or the startup disk.
     s.disk = 0
     let best: u64 = 0
@@ -303,9 +309,9 @@ fn show_disk(mut s: State) needs { plat.mac.Native } {
     }
     if s.volumes.is_empty() { return }
     // The startup disk is a pair: macOS itself, and everything else on a data volume.
-    if s.volumes[s.disk].path == "/" { plat.mac.ask_snapshots("/System/Volumes/Data") }
-    plat.mac.ask_snapshots(s.volumes[s.disk].path)
-    plat.mac.ask_container(s.volumes[s.disk].device)
+    if s.volumes[s.disk].path == "/" { plat.system.ask_snapshots("/System/Volumes/Data") }
+    plat.system.ask_snapshots(s.volumes[s.disk].path)
+    plat.system.ask_container(s.volumes[s.disk].device)
 }
 
 // Moving around
@@ -378,13 +384,13 @@ fn zoom_toward(mut s: State, x: f32, y: f32) {
 
 // Selecting
 
-pub fn select(mut s: State, what: Option<plat.Place>) needs { plat.mac.Native } {
+pub fn select(mut s: State, what: Option<plat.Place>) needs { plat.system.Native } {
     s.sel = what
     s.manager = .None
     s.notice = ""
     if s.picked() is .Some(id) {
         s.manager = manager(plat.look_up(s.path_of(id).view_of(), s.home))
-        plat.mac.quick_look(s.path_of(id).view_of(), false, picked_rect(s))
+        plat.system.quick_look(s.path_of(id).view_of(), false, picked_rect(s))
         // Open the folders above it, so the sidebar can show where it is.
         let up = s.g.tree.nodes[plat.at(id)].parent
         while id != bdu.ROOT_ID {
@@ -405,7 +411,7 @@ fn picked_rect(s: State) -> (f32, f32, f32, f32) {
     (m.x + r.x, m.y + r.y, r.w, r.h)
 }
 
-fn press(mut s: State, cell: Option<u32>) needs { plat.mac.Native } {
+fn press(mut s: State, cell: Option<u32>) needs { plat.system.Native } {
     match cell {
         .Some(i) => if i.to_u64() < s.map.lay.cells.len() {
             let c = s.map.lay.cells[i.to_u64()]
@@ -416,20 +422,20 @@ fn press(mut s: State, cell: Option<u32>) needs { plat.mac.Native } {
 }
 
 /// Zooms into a folder or a group of small items, and opens a file.
-fn double(mut s: State) needs { plat.mac.Native } {
+fn double(mut s: State) needs { plat.system.Native } {
     let .Some(p) = s.sel else { return }
     if p.skip > 0 || (is_folder(s.g.tree, p.node) && !is_package(s.g.tree, p.node)) { go(mut s, p, true) }
     else if is_folder(s.g.tree, p.node) { go(mut s, p, true) }
-    else { plat.mac.open(s.path_of(p.node).view_of()) }
+    else { plat.system.open(s.path_of(p.node).view_of()) }
 }
 
-fn drag(s: State) needs { plat.mac.Native } {
+fn drag(s: State) needs { plat.system.Native } {
     let .Some(id) = s.picked() else { return }
     let x = if s.side_on { s.side_w } else { 0.0 }
-    let _ = plat.mac.drag(s.path_of(id).view_of(), s.trash_refusal(id) == "", (x, s.win.h - DROP_H, s.win.w - x, DROP_H))
+    let _ = plat.system.drag(s.path_of(id).view_of(), s.trash_refusal(id) == "", (x, s.win.h - DROP_H, s.win.w - x, DROP_H))
 }
 
-fn context(mut s: State, x: f32, y: f32) needs { plat.mac.Native } {
+fn context(mut s: State, x: f32, y: f32) needs { plat.system.Native } {
     if cell_at(s, x, y) is .Some(i) { press(mut s, .Some(i)) }
     else if s.side_on && x < s.side_w && y > SIDE_TOP {
         let ix = ((y - SIDE_TOP + s.scroll) / ROW_H).to_u64()
@@ -439,7 +445,7 @@ fn context(mut s: State, x: f32, y: f32) needs { plat.mac.Native } {
     s.menu_at = .Some((x, y))
 }
 
-fn press_key(mut s: State, key: ui.KeyIn, mods: ui.Mods, mut cmds: ui.Cmds<Msg>) needs { plat.mac.Native, std.sys.Fs } {
+fn press_key(mut s: State, key: ui.KeyIn, mods: ui.Mods, mut cmds: ui.Cmds<Msg>) needs { plat.system.Native, std.sys.Fs } {
     if mods.shift || mods.opt || mods.ctrl { return }
     if mods.cmd {
         let a: Act = match key {
@@ -455,6 +461,7 @@ fn press_key(mut s: State, key: ui.KeyIn, mods: ui.Mods, mut cmds: ui.Cmds<Msg>)
     match key {
         .Space => act(mut s, .QuickLook, mut cmds)
         .Enter => double(mut s)
+        .Delete => if plat.WINDOWS { act(mut s, .Trash, mut cmds) }
         .Up => step_row(mut s, false)
         .Down => step_row(mut s, true)
         .Left => if row_of(s) is .Some(i) { fold(mut s, i, false) }
@@ -516,7 +523,7 @@ fn reveal_row(mut s: State) {
     clamp_scroll(mut s)
 }
 
-fn press_row(mut s: State, ix: u64, clicks: u32) needs { plat.mac.Native, std.sys.Fs } {
+fn press_row(mut s: State, ix: u64, clicks: u32) needs { plat.system.Native, std.sys.Fs } {
     if ix >= s.rows.len() { return }
     match s.rows[ix] {
         .Head { .. } => ()
@@ -534,7 +541,7 @@ fn press_row(mut s: State, ix: u64, clicks: u32) needs { plat.mac.Native, std.sy
 }
 
 /// Goes to a place that may already be the one shown.
-fn show_place(mut s: State, path: std.bytes.Bytes) needs { plat.mac.Native, std.sys.Fs } {
+fn show_place(mut s: State, path: std.bytes.Bytes) needs { plat.system.Native, std.sys.Fs } {
     if !(s.phase is .Empty) && std.bytes.eq(path.view_of(), s.root.view_of()) { go(mut s, plat.Place { node: bdu.ROOT_ID }, true) } else { show_root(mut s, path) }
 }
 
@@ -544,14 +551,14 @@ fn turn(mut s: State, ix: u64) {
 
 /// Opens or closes a folder's line, or steps to its first item or its parent when there is
 /// nothing to open or close.
-fn fold(mut s: State, ix: u64, open: bool) needs { plat.mac.Native } {
+fn fold(mut s: State, ix: u64, open: bool) needs { plat.system.Native } {
     let .Item { node, open: is_open, folder, .. } = s.rows[ix] else { return }
     if open { if folder && !is_open { turn(mut s, ix) } else { step_row(mut s, true) } }
     else if is_open { turn(mut s, ix) }
     else if node != bdu.ROOT_ID { select(mut s, .Some(plat.Place { node: s.g.tree.nodes[plat.at(node)].parent })) }
 }
 
-fn step_row(mut s: State, down: bool) needs { plat.mac.Native } {
+fn step_row(mut s: State, down: bool) needs { plat.system.Native } {
     let i = row_of(s) ?? 0
     loop {
         if down { i += 1 } else { if i == 0 { return }; i -= 1 }

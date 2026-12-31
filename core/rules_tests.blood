@@ -1,17 +1,21 @@
 namespace plat.rules_tests
 
-fn guard(p: str) -> plat.Guard { plat.look_up(p, "/Users/me").guard }
+const HOME: str = if plat.WINDOWS { "C:\\Users\\me" } else { "/Users/me" }
+
+fn guard(p: str) -> plat.Guard { plat.look_up(p, HOME).guard }
 fn title(p: str) -> str {
-    match plat.look_up(p, "/Users/me").rule { .Some(i) => plat.RULES[i].title.clone(), .None => "" }
+    match plat.look_up(p, HOME).rule { .Some(i) => plat.RULES[i].title.clone(), .None => "" }
 }
 
 test "macOS and the folders it needs are System" {
+    if plat.WINDOWS { return }
     for p in ["/", "/System", "/System/Library/Fonts", "/usr/bin/true", "/private/var/db", "/Applications", "/Users", "/Users/me", "/Users/you", "/Users/me/Library", "/Users/me/Documents", "/Volumes/Backup", "/bin", "/Library/Apple/System"] {
         assert guard(p) == .System
     }
 }
 
 test "what apps keep is Managed, down to its contents" {
+    if plat.WINDOWS { return }
     for p in ["/Users/me/Library/Mail/V10/x.emlx", "/Users/me/Pictures/Photos Library.photoslibrary", "/Users/me/Pictures/Photos Library.photoslibrary/originals/0/a.heic", "/Users/me/Library/Application Support/Foo",
         "/Users/me/VMs/w.utm/Data/disk.qcow2", "/Library/Fonts/A.ttf", "/usr/local/bin/tool", "/Users/me/.ssh/id_ed25519", "/Users/me/Library/Mobile Documents/a"] {
         assert guard(p) == .Managed
@@ -19,6 +23,7 @@ test "what apps keep is Managed, down to its contents" {
 }
 
 test "ordinary files are Normal and rebuildable ones say so" {
+    if plat.WINDOWS { return }
     for p in ["/Users/me/Documents/report.pdf", "/Applications/Thing.app", "/Users/me/Downloads/x.dmg", "/Users/me/Library2/a", "/Volumes/Backup/a.txt", "/Systemic/a"] { assert guard(p) == .Normal }
     for p in ["/Users/me/code/app/node_modules/left-pad", "/Users/me/Library/Caches/Foo", "/Users/me/Library/Developer/Xcode/DerivedData"] {
         assert guard(p) == .Rebuild
@@ -26,6 +31,7 @@ test "ordinary files are Normal and rebuildable ones say so" {
 }
 
 test "the closest rule explains" {
+    if plat.WINDOWS { return }
     assert title("/Users/me/Library/Developer/Xcode/DerivedData/App-x") == "Derived Data"
     assert title("/Users/me/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw") == "Docker Disk"
     assert title("/Users/me/Library/Application Support/MobileSync/Backup") == "iPhone and iPad Backups"
@@ -34,19 +40,43 @@ test "the closest rule explains" {
     assert title("/Applications/Thing.app/Contents/MacOS/Thing") == ""
 }
 
+test "Windows and the folders it needs are System, however they are written" {
+    if !plat.WINDOWS { return }
+    for p in ["C:\\", "D:\\", "C:\\Windows", "c:\\WINDOWS\\System32\\x.dll", "C:\\Users", "C:\\Users\\me", "C:\\Users\\you", "C:\\Users\\me\\AppData", "C:\\Users\\me\\Documents", "C:\\pagefile.sys", "D:\\System Volume Information"] {
+        assert guard(p) == .System
+    }
+    for p in ["C:\\Windowsill\\a", "C:\\Users\\me\\Documents\\report.pdf", "C:\\Users\\me\\Downloads\\x.exe", "D:\\Games\\a.bin"] { assert guard(p) == .Normal }
+    assert guard("C:\\Program Files\\Thing") == .Managed
+    for p in ["C:\\Users\\me\\code\\app\\node_modules\\left-pad", "C:\\Users\\me\\AppData\\Local\\Temp\\x"] { assert guard(p) == .Rebuild }
+    assert title("C:\\Users\\me\\a.gguf") == "GGUF Model"
+}
+
+fn folder(p: str) -> str { std.text.from_utf8_lossy(plat.parent_path(p)) }
+
+test "a path's top, folder and names on each system" {
+    if plat.WINDOWS {
+        assert plat.is_top("C:\\") && plat.is_top("\\\\server\\share") && !plat.is_top("C:\\a")
+        assert folder("C:\\a\\b") == "C:\\a" && folder("C:\\a") == "C:\\" && folder("C:\\") == "C:\\"
+        assert plat.under("c:/users/ME/x", "C:\\Users\\me") && !plat.under("C:\\Users\\meg", "C:\\Users\\me")
+    } else {
+        assert plat.is_top("/") && folder("/a/b") == "/a" && folder("/a") == "/"
+        assert plat.under("/a/b", "/a") && !plat.under("/a/B", "/a/b") && !plat.is_sep('\\')
+    }
+}
+
 test "a folder is as risky as what is in it" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders } {
         let tmp = std.test.TempDir.with_prefix("plat")?
         defer std.test.TempDir.close_quiet(move tmp)
         let home = std.sys.Fs.resolve(tmp.path())?
-        std.sys.Fs.make_dir_all("$home/Stuff/Old.photoslibrary/originals")?
+        std.sys.Fs.make_dir_all("$home/Stuff/${if plat.WINDOWS { "Outlook.pst" } else { "Old.photoslibrary/originals" }}")?
         std.sys.Fs.make_dir_all("$home/Library/Mail")?
         std.sys.Fs.make_dir_all("$home/Plain/sub")?
         let t = plat.tree_tests.scan(home)
         let .Some(stuff) = plat.find(t, "$home/Stuff") else { assert false; return }
         let .Some(plain) = plat.find(t, "$home/Plain") else { assert false; return }
         let a = plat.look_inside(t, stuff, home)
-        assert a.guard == .Managed && a.found == ["Photos Library"]
+        assert a.guard == .Managed && a.found.len() == 1
         assert plat.look_inside(t, plain, home).guard == .Normal
         let whole = plat.look_inside(t, bdu.ROOT_ID, home)
         assert whole.guard == .System

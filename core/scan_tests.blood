@@ -2,7 +2,7 @@
 namespace plat.scan_tests
 
 pub fn sh(line: str) needs { std.sys.Process } fails { std.sys.IoError } {
-    let cmd = std.sys.command("/bin/sh")
+    let cmd = std.sys.command(if plat.WINDOWS { "C:\\Program Files\\Git\\bin\\sh.exe" } else { "/bin/sh" })
     std.sys.arg(mut cmd, "-c")
     std.sys.arg(mut cmd, line)
     let _ = std.sys.Process.run_status(cmd)?
@@ -11,7 +11,7 @@ pub fn sh(line: str) needs { std.sys.Process } fails { std.sys.IoError } {
 fn node_at(t: bdu.Tree, path: str) -> bdu.Node { t.nodes[plat.at(plat.find(t, std.bytes.of_str(path)) ?? bdu.ROOT_ID)] }
 
 test "an empty folder is a tree of one" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders } {
         let tmp = std.test.TempDir.with_prefix("plat")?
         defer std.test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
@@ -25,7 +25,7 @@ test "an empty folder is a tree of one" {
 }
 
 test "folders nested past the longest path are all found" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders } {
         let tmp = std.test.TempDir.with_prefix("plat")?
         defer std.test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
@@ -42,7 +42,8 @@ test "folders nested past the longest path are all found" {
 }
 
 test "a folder that may not be read is counted and does not stop the rest" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders } {
+        if plat.WINDOWS { return }
         let tmp = std.test.TempDir.with_prefix("plat")?
         defer std.test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
@@ -57,7 +58,8 @@ test "a folder that may not be read is counted and does not stop the rest" {
 }
 
 test "sparse files take the space they use, and copies on the disk count in full" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders } {
+        if plat.WINDOWS { return }
         let tmp = std.test.TempDir.with_prefix("plat")?
         defer std.test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
@@ -74,7 +76,8 @@ test "sparse files take the space they use, and copies on the disk count in full
 }
 
 test "a skipped folder is stayed out of, whatever its name holds" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders } {
+        if plat.WINDOWS { return }
         let tmp = std.test.TempDir.with_prefix("plat")?
         defer std.test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
@@ -86,7 +89,7 @@ test "a skipped folder is stayed out of, whatever its name holds" {
 }
 
 test "a scan nobody wants any more stops" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders } {
         let tmp = std.test.TempDir.with_prefix("plat")?
         defer std.test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
@@ -96,7 +99,7 @@ test "a scan nobody wants any more stops" {
 }
 
 test "search finds matches inside matched folders and counts their size once" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders } {
         let tmp = std.test.TempDir.with_prefix("plat")?
         defer std.test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?

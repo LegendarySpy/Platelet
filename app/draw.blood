@@ -30,6 +30,19 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     // The toolkit keeps the Edit menu's shortcuts for its fields, so these are asked for here.
     v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .Do(.Find))
     v.key(.Char { ch: 'f' }, ui.Mods { cmd: true, shift: true }, .Do(.Isolate))
+    if plat.WINDOWS { window_keys(mut v) }
+}
+
+/// The keys a menu bar answers on a Mac.
+fn window_keys(mut v: ui.View<Msg>) {
+    let none = ui.Mods {}
+    let ctrl = ui.Mods { cmd: true }
+    let shift = ui.Mods { cmd: true, shift: true }
+    let alt = ui.Mods { opt: true }
+    let keys: Vec<(ui.KeyIn, ui.Mods)> = [(.F { n: 5 }, none), (.F { n: 5 }, ctrl), (.Enter, alt), (.Left, alt), (.Right, alt), (.Up, alt)]
+    for ch in b".orbi01234" { keys.push((.Char { ch: ch.to_u32() }, ctrl)) }
+    for ch in b"ohcs" { keys.push((.Char { ch: ch.to_u32() }, shift)) }
+    for (key, mods) in keys { v.key(key, mods, .Do(act_for(key, mods))) }
 }
 
 fn tool(s: State, mut v: ui.View<Msg>, key: str, image: str, label: str, on: bool, a: Act) {
@@ -43,14 +56,14 @@ fn tool(s: State, mut v: ui.View<Msg>, key: str, image: str, label: str, on: boo
 }
 
 /// A button that opens a menu under itself, as soon as it is pressed.
-fn popup(s: State, mut v: ui.View<Msg>, key: str, image: str, label: str, on: bool, view: bool) {
-    if !(s.page is .Map) { return }
+fn popup(s: State, mut v: ui.View<Msg>, key: str, image: str, label: str, on: bool, which: Which) {
+    if !(s.page is .Map) && !(which is .All) { return }
     symbol_button(mut v, key, image, label, SymbolLook {
         w: 30.0, h: 28.0, pt: 14.0, ink: if on { s.look.accent } else { s.look.text }, hover: .Some(s.look.hover), press: .Some(s.look.press)
-    }, .Popup { view, x: s.win.w - 230.0, y: BAR_H })
+    }, .Popup { which, x: s.win.w - 230.0, y: BAR_H })
     v.on_input { move e =>
         match e.kind {
-            .Down { .. } => .Send(.Popup { view, x: e.rect.x, y: e.rect.y + e.rect.h + 4.0 })
+            .Down { .. } => .Send(.Popup { which, x: e.rect.x, y: e.rect.y + e.rect.h + 4.0 })
             _ => .Pass
         }
     }
@@ -58,31 +71,63 @@ fn popup(s: State, mut v: ui.View<Msg>, key: str, image: str, label: str, on: bo
 
 fn toolbar(s: State, mut v: ui.View<Msg>) {
     let bar = v.style(ui.Style { bg: .Some(s.look.bar) })
-    let left: f32 = if s.side_on { 10.0 } else { 86.0 }
-    v.row("bar", ui.Box { h: .Fixed(BAR_H), align: .Center, gap: 2.0, pad: ui.Insets { left, top: 0.0, right: 12.0, bottom: 0.0 }, style: bar }) { mut v =>
+    let left: f32 = if s.side_on { 10.0 } else { LEFT_ROOM }
+    v.row("bar", ui.Box { h: .Fixed(BAR_H), align: .Center, gap: 2.0, pad: ui.Insets { left, top: 0.0, right: RIGHT_ROOM, bottom: 0.0 }, style: bar }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: BAR_H - 1.0, w: 10_000.0, h: 1.0 }, fill: s.look.line })
-        if !s.side_on { tool(s, mut v, "side", "sidebar.left", "Show Sidebar", false, .ShowSide) }
+        if !s.side_on { tool(s, mut v, "side", SIDEBAR, "Show Sidebar", false, .ShowSide) }
         tool(s, mut v, "back", "chevron.left", "Back", false, .Back)
         tool(s, mut v, "forward", "chevron.right", "Forward", false, .Forward)
         tool(s, mut v, "up", "arrow.up", "Enclosing Folder", false, .Up)
         v.spacer("gap", .Fixed(6.0), .Fixed(1.0))
         crumbs(s, mut v)
         if s.phase is .Empty { () } else if s.scanning() { tool(s, mut v, "stop", "xmark", "Stop Scan", false, .Stop) } else { tool(s, mut v, "again", "arrow.clockwise", "Scan Again", false, .Rescan) }
-        popup(s, mut v, "view", "paintpalette", "View Options", false, true)
+        popup(s, mut v, "view", "paintpalette", "View Options", false, .View)
         if s.page is .Map { tool(s, mut v, "info", "info.circle", "Details", s.info_on, .ShowInfo) }
+        if plat.WINDOWS { popup(s, mut v, "more", "ellipsis", "Menu", false, .All) }
         v.spacer("gap2", .Fixed(4.0), .Fixed(1.0))
         if s.page is .Map { search_field(s, mut v) }
     }
 }
 
+fn crumb_room(s: State) -> f32 {
+    let left = if s.side_on { 10.0 } else { LEFT_ROOM + 32.0 }
+    s.win.w - s.areas().side - left - RIGHT_ROOM - 98.0 - (if plat.WINDOWS { 128.0 } else { 96.0 }) - 210.0
+}
+
+/// The parts of the toolbar and sidebar top that take clicks, for a window that is moved by the
+/// rest of them: x, y, w and h of each.
+pub fn click_rects(s: State) -> Vec<f32> {
+    let side = s.areas().side
+    let room = crumb_room(s)
+    let first = side + if s.side_on { 10.0 } else { LEFT_ROOM }
+    let out: Vec<f32> = [first, 12.0, if s.side_on { 96.0 } else { 128.0 }, 28.0]
+    if s.side_on { for n in [side - 38.0, 12.0, 30.0, 28.0] { out.push(n) } }
+    let right = s.win.w - RIGHT_ROOM
+    let tools: f32 = if s.page is .Map { 128.0 + 204.0 } else { 64.0 }
+    for n in [right - tools, 12.0, tools, 28.0] { out.push(n) }
+    if s.page is .Map && room > 0.0 { for n in [first + 104.0, 12.0, crumbs_width(s, room), 28.0] { out.push(n) } }
+    out
+}
+
+/// How far the folders in the toolbar reach.
+fn crumbs_width(s: State, room: f32) -> f32 {
+    let w: f32 = 0.0
+    let cur = s.place.node
+    loop {
+        w += width(s.title_of(cur), 13.0, true) + 26.0
+        if cur == bdu.ROOT_ID { break }
+        cur = s.g.tree.nodes[plat.at(cur)].parent
+    }
+    if w > room { room } else { w }
+}
+
 /// The way from the top to the folder shown. Folders in the middle go first when there is no room.
 fn crumbs(s: State, mut v: ui.View<Msg>) {
-    let a = s.areas()
-    let room = s.win.w - a.side - (if s.side_on { 10.0 } else { 118.0 }) - 12.0 - 98.0 - 96.0 - 210.0
+    let room = crumb_room(s)
     v.row("crumbs", ui.Box { h: .Fixed(28.0), align: .Center, gap: 1.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         match s.page {
             .Start => { v.text("title", "Platelet", v.style(ui.Style { font: strong(13.0) })); return }
-            .Storage => { v.text("title", "Storage and Snapshots", v.style(ui.Style { font: strong(13.0) })); return }
+            .Storage => { v.text("title", STORAGE, v.style(ui.Style { font: strong(13.0) })); return }
             .Map => ()
         }
         let chain: Vec<bdu.NodeId> = []
@@ -102,7 +147,7 @@ fn crumbs(s: State, mut v: ui.View<Msg>) {
         while from + 1 < names.len() && total > room { total -= width(names[from], 13.0, true) + 26.0; from += 1 }
         for i in 0..names.len() {
             if i > 0 && i < from { continue }
-            if i > 0 { v.system_symbol("sep$i", if i == from && from > 1 { "ellipsis" } else { "chevron.compact.right" }, 10.0, 11.0, ui.FACE_REGULAR, .Color { color: s.look.third }) }
+            if i > 0 { v.system_symbol("sep$i", if i == from && from > 1 { "ellipsis" } else { CRUMB }, 10.0, 11.0, ui.FACE_REGULAR, .Color { color: s.look.third }) }
             let last = i + 1 == names.len()
             let text = shorten(names[i], 13.0, true, if last { room - total + width(names[i], 13.0, true) + 20.0 } else { 220.0 })
             let style = v.style(ui.Style { pad: ui.Insets.xy(6.0, 4.0), radius: 5.0, hover_bg: if last { .None } else { .Some(s.look.hover) } })
@@ -114,6 +159,12 @@ fn crumbs(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+// Symbols that Windows has no likeness of give way to near ones.
+const FILTER: str = if plat.WINDOWS { "slider.horizontal.3" } else { "line.3.horizontal.decrease.circle" }
+const FILTERING: str = if plat.WINDOWS { "slider.horizontal.3" } else { "line.3.horizontal.decrease.circle.fill" }
+pub const SIDEBAR: str = if plat.WINDOWS { "line.3.horizontal" } else { "sidebar.left" }
+const CRUMB: str = if plat.WINDOWS { "chevron.right" } else { "chevron.compact.right" }
+
 fn search_field(s: State, mut v: ui.View<Msg>) {
     let on = s.finding || !s.query.is_empty()
     let box_style = v.style(ui.Style {
@@ -124,7 +175,7 @@ fn search_field(s: State, mut v: ui.View<Msg>) {
         v.system_symbol("glass", "magnifyingglass", 14.0, 12.0, ui.FACE_REGULAR, .Color { color: s.look.second })
         v.field("field", "Search", s.query.text, ui.FieldSpec { h: .Fixed(26.0), font: .Some(font(12.0)), style: v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(if s.query.text == "" { s.look.second } else { s.look.text }) }) }, |move t| .Search(t))
         if on { symbol_button(mut v, "clear", "xmark.circle.fill", "Clear Search", SymbolLook { w: 18.0, h: 20.0, pt: 12.0, ink: s.look.second, hover: .Some(s.look.hover) }, .Escape) }
-        popup(s, mut v, "filter", if s.query.has_filters() { "line.3.horizontal.decrease.circle.fill" } else { "line.3.horizontal.decrease.circle" }, "Filters", s.query.has_filters(), false)
+        popup(s, mut v, "filter", if s.query.has_filters() { FILTERING } else { FILTER }, "Filters", s.query.has_filters(), .Filter)
     }
 }
 
@@ -176,6 +227,7 @@ fn treemap(s: State, area: ui.Rect, mut v: ui.View<Msg>) {
 
 /// Keys the window answers whatever has the keyboard.
 fn for_window(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if plat.WINDOWS && !(act_for(key, mods) is .None) { return true }
     match key { .Tab | .Escape => true, .Char { ch } => ch == 'f' && mods.cmd, _ => false }
 }
 
@@ -331,17 +383,17 @@ fn about(s: State, mut v: ui.View<Msg>, p: plat.Place, room: f32) {
 }
 
 fn home_short(s: State, path: str) -> str {
-    if path.starts_with("${s.home}/") { "~${path[s.home.len()..]}" } else { path.clone() }
+    if path.starts_with("${s.home}${plat.SEP}") { "~${path[s.home.len()..]}" } else { path.clone() }
 }
 
 /// A path cut at the front, whose end matters more.
 fn tail(path: str, room: f32) -> str {
     if width(path, 11.0, false) <= room { return path.clone() }
-    let parts: Vec<str> = [p.clone() for p in path.split("/")]
+    let parts: Vec<str> = [p.clone() for p in path.split(plat.SEP)]
     let from: u64 = 1
     loop {
         let out = "\u{2026}"
-        for i in from..parts.len() { out.push("/"); out.push(parts[i]) }
+        for i in from..parts.len() { out.push(plat.SEP); out.push(parts[i]) }
         if width(out, 11.0, false) <= room || from + 1 >= parts.len() { return shorten(out, 11.0, false, room) }
         from += 1
     }

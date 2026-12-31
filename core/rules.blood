@@ -7,29 +7,32 @@ pub enum Guard {
     Normal
     /// Whatever made it can usually make it again.
     Rebuild
-    /// An app or macOS keeps it, and has a better way to change it.
+    /// An app or the system keeps it, and has a better way to change it.
     Managed
-    /// macOS needs it where it is.
+    /// The system needs it where it is.
     System
 }
 
 pub struct Rule {
-    /// `/a/b` and `~/a/b` name one place, `*.x` an extension and any other text a file or folder name.
+    /// `/a/b`, `C:/a/b` and `~/a/b` name one place, `*.x` an extension and any other text a file or
+    /// folder name. `C:` stands for the disk Windows is on.
     pub at: str
     pub guard: Guard
     pub title: str
     pub text: str
-    /// The app (bundle id) or settings page (`x-apple.` URL) that manages it.
+    /// The app (bundle id) or settings page (`x-apple.` or `ms-settings:` URL) that manages it.
     pub opens: str = ""
     /// Only this folder itself, not what is in it.
     pub only: bool = false
 }
 
-const KEEP: str = "macOS expects this folder to be here."
+const KEEP: str = if WINDOWS { "Windows expects this folder to be here." } else { "macOS expects this folder to be here." }
 const SETTINGS_BACKUP: str = "x-apple.systempreferences:com.apple.Time-Machine-Settings.extension"
 const SETTINGS_ICLOUD: str = "x-apple.systempreferences:com.apple.systempreferences.AppleIDSettings:icloud"
+const SETTINGS_APPS: str = "ms-settings:appsfeatures"
+const SETTINGS_STORAGE: str = "ms-settings:storagesense"
 
-pub const RULES: [Rule; 117] = [
+pub const RULES: [Rule; 167] = [
     Rule { at: "/", guard: .System, title: "Volume", text: "The top of this disk.", only: true },
     Rule { at: "/System", guard: .System, title: "macOS", text: "The operating system. It is sealed and read-only." },
     Rule { at: "/System/Volumes/VM", guard: .System, title: "Virtual Memory", text: "Swap files and the sleep image. macOS grows and shrinks them as memory fills." },
@@ -147,6 +150,56 @@ pub const RULES: [Rule; 117] = [
     Rule { at: "*.logicx", guard: .Normal, title: "Logic Project", text: "A Logic Pro project and its recordings." },
     Rule { at: "*.crdownload", guard: .Normal, title: "Unfinished Download", text: "A download that hasn't finished." },
     Rule { at: "*.pack", guard: .Normal, title: "Git Pack", text: "Compressed history of a Git repository." },
+    Rule { at: "C:/Windows", guard: .System, title: "Windows", text: "The operating system." },
+    Rule { at: "C:/Windows/WinSxS", guard: .System, title: "Component Store", text: "Parts of Windows kept for updates and repairs. Windows cleans it up itself." },
+    Rule { at: "C:/Windows/Installer", guard: .System, title: "Installer Files", text: "Windows needs these to update, repair and uninstall apps." },
+    Rule { at: "C:/Windows/SoftwareDistribution", guard: .System, title: "Windows Update", text: "Updates Windows has downloaded. Storage settings can remove old ones.", opens: SETTINGS_STORAGE },
+    Rule { at: "C:/Windows/Temp", guard: .System, title: "Temporary Files", text: "Temporary files of Windows and its services. Storage settings can remove them.", opens: SETTINGS_STORAGE },
+    Rule { at: "C:/Windows/System32/DriverStore", guard: .System, title: "Drivers", text: "Drivers for hardware this PC has or had." },
+    Rule { at: "C:/Windows.old", guard: .Managed, title: "Previous Windows", text: "The version of Windows from before the last big update. Storage settings can remove it.", opens: SETTINGS_STORAGE },
+    Rule { at: "C:/$$WINDOWS.~BT", guard: .Managed, title: "Windows Setup", text: "Files of a Windows update. Storage settings can remove them.", opens: SETTINGS_STORAGE },
+    Rule { at: "C:/Recovery", guard: .System, title: "Recovery", text: "What Windows needs to repair itself." },
+    Rule { at: "C:/Program Files", guard: .Managed, title: "Program Files", text: "Installed apps. Uninstall them in Settings.", opens: SETTINGS_APPS },
+    Rule { at: "C:/Program Files (x86)", guard: .Managed, title: "Program Files", text: "Installed 32-bit apps. Uninstall them in Settings.", opens: SETTINGS_APPS },
+    Rule { at: "C:/Program Files/WindowsApps", guard: .Managed, title: "Store Apps", text: "Apps from the Microsoft Store. Uninstall them in Settings.", opens: SETTINGS_APPS },
+    Rule { at: "C:/ProgramData", guard: .Managed, title: "Program Data", text: "Settings and data shared by every user of this PC." },
+    Rule { at: "C:/ProgramData/Package Cache", guard: .Managed, title: "Installer Files", text: "Installers that apps need to repair or uninstall themselves." },
+    Rule { at: "C:/Users", guard: .System, title: "Users", text: KEEP, only: true },
+    Rule { at: "~/Videos", guard: .System, title: "Videos", text: KEEP, only: true },
+    Rule { at: "~/AppData", guard: .System, title: "App Data", text: "Settings and data for your apps.", only: true },
+    Rule { at: "~/AppData/Local", guard: .Managed, title: "App Data", text: "Data and caches apps keep on this PC. Removing them can reset an app." },
+    Rule { at: "~/AppData/LocalLow", guard: .Managed, title: "App Data", text: "Data apps keep on this PC. Removing it can reset an app." },
+    Rule { at: "~/AppData/Roaming", guard: .Managed, title: "App Data", text: "Settings and data apps need. Removing them can reset an app." },
+    Rule { at: "~/AppData/Local/Temp", guard: .Rebuild, title: "Temporary Files", text: "Files apps made for a short time. Open apps may still be using some." },
+    Rule { at: "~/AppData/Local/CrashDumps", guard: .Rebuild, title: "Crash Reports", text: "The memory of apps that crashed, useful for finding problems." },
+    Rule { at: "~/AppData/Local/D3DSCache", guard: .Rebuild, title: "Shader Cache", text: "Compiled graphics code. Windows makes it again." },
+    Rule { at: "~/AppData/Local/NVIDIA/DXCache", guard: .Rebuild, title: "Shader Cache", text: "Compiled graphics code. The driver makes it again." },
+    Rule { at: "~/AppData/Local/npm-cache", guard: .Rebuild, title: "npm Cache", text: "Downloaded packages. npm downloads them again when needed." },
+    Rule { at: "~/AppData/Local/pip/Cache", guard: .Rebuild, title: "pip Cache", text: "Downloaded packages. pip downloads them again when needed." },
+    Rule { at: "~/AppData/Local/Yarn/Cache", guard: .Rebuild, title: "Yarn Cache", text: "Downloaded packages. Yarn downloads them again when needed." },
+    Rule { at: "~/.nuget/packages", guard: .Rebuild, title: "NuGet Packages", text: "Downloaded packages. NuGet downloads them again when needed." },
+    Rule { at: "~/AppData/Local/Packages", guard: .Managed, title: "Store App Data", text: "Documents and settings of apps from the Microsoft Store." },
+    Rule { at: "~/AppData/Local/Programs", guard: .Managed, title: "Programs", text: "Apps installed only for you. Uninstall them in Settings.", opens: SETTINGS_APPS },
+    Rule { at: "~/AppData/Local/Docker", guard: .Managed, title: "Docker", text: "Docker's images, containers and volumes. Remove them in Docker." },
+    Rule { at: "~/AppData/Local/Google/Chrome/User Data", guard: .Managed, title: "Chrome Profiles", text: "Bookmarks, history, logins and extensions for Chrome." },
+    Rule { at: "~/AppData/Local/Microsoft/Edge/User Data", guard: .Managed, title: "Edge Profiles", text: "Bookmarks, history and logins for Edge." },
+    Rule { at: "~/AppData/Local/BraveSoftware/Brave-Browser/User Data", guard: .Managed, title: "Brave Profiles", text: "Bookmarks, history and logins for Brave." },
+    Rule { at: "~/AppData/Roaming/Mozilla/Firefox", guard: .Managed, title: "Firefox Profiles", text: "Bookmarks, history, logins and extensions for Firefox." },
+    Rule { at: "~/AppData/Roaming/.minecraft", guard: .Managed, title: "Minecraft", text: "Worlds, mods and game files. Your saved worlds are in here." },
+    Rule { at: "~/AppData/Roaming/Apple Computer/MobileSync/Backup", guard: .Managed, title: "iPhone and iPad Backups", text: "Backups of your devices made on this PC. Delete them in iTunes." },
+    Rule { at: "~/Apple/MobileSync/Backup", guard: .Managed, title: "iPhone and iPad Backups", text: "Backups of your devices made on this PC. Delete them in Apple Devices." },
+    Rule { at: "~/OneDrive", guard: .Managed, title: "OneDrive", text: "Files synced with OneDrive. Removing one here removes it from all your devices." },
+    Rule { at: "$$Recycle.Bin", guard: .System, title: "Recycle Bin", text: "Items you have deleted. Empty the Recycle Bin to free the space." },
+    Rule { at: "System Volume Information", guard: .System, title: "System Volume Information", text: "Restore points and other records Windows keeps for this disk." },
+    Rule { at: "pagefile.sys", guard: .System, title: "Page File", text: "Memory Windows has moved to disk." },
+    Rule { at: "swapfile.sys", guard: .System, title: "Swap File", text: "Memory Windows has moved to disk for Store apps." },
+    Rule { at: "hiberfil.sys", guard: .System, title: "Hibernation File", text: "A copy of memory, for hibernation and fast startup." },
+    Rule { at: "ntuser.dat", guard: .System, title: "User Settings", text: "Your settings in Windows. You can't sign in without them." },
+    Rule { at: "steamapps", guard: .Managed, title: "Steam Games", text: "Games installed by Steam. Uninstall them in Steam." },
+    Rule { at: "*.vhdx", guard: .Managed, title: "Virtual Disk", text: "The disk of a virtual machine, WSL or Docker." },
+    Rule { at: "*.pst", guard: .Managed, title: "Outlook Data", text: "Mail, contacts and calendars kept by Outlook." },
+    Rule { at: "*.ost", guard: .Managed, title: "Outlook Data", text: "A copy of your mailbox that Outlook keeps on this PC." },
+    Rule { at: "*.msi", guard: .Normal, title: "Installer", text: "Installs an app. Once the app is installed it isn't needed to run it." },
 ]
 
 @derive(Copy)
@@ -159,27 +212,40 @@ pub struct Note {
     pub because: Option<u64> = .None
 }
 
+@inline priv fn is_place(at: [u8]) -> bool { at[0] == '/' || at[0] == '~' || (at.len() > 1 && at[1] == ':') }
+
+/// The absolute path a place rule stands for.
+priv fn place_of(at: [u8], home: str) -> std.bytes.Bytes {
+    let full = std.bytes.Bytes.new()
+    if at[0] == '~' { full.push_str(home); full.push_bytes(at[1..]) }
+    else if at[0] != '/' && home.len() > 2 { full.push_str(home[..2]); full.push_bytes(at[2..]) }
+    else { full.push_bytes(at) }
+    full
+}
+
 /// Whether a place rule names absolute path `p`.
-priv fn names_place(at: str, home: str, p: [u8]) -> bool {
-    let a: [u8] = at
-    if a[0] == '~' {
+priv fn names_place(at: [u8], home: str, p: [u8]) -> bool {
+    if at.len() == 1 && at[0] == '/' { return is_top(p) }
+    if at[0] == '~' {
         let h: [u8] = home
-        return p.len() == h.len() + a.len() - 1 && std.bytes.eq(p[..h.len()], h) && std.bytes.eq(p[h.len()..], a[1..])
+        return p.len() == h.len() + at.len() - 1 && same(p[..h.len()], h) && same(p[h.len()..], at[1..])
     }
-    std.bytes.eq(p, a)
+    // The disk Windows is on is the one with the home folder.
+    if at[0] != '/' { return home.len() > 2 && p.len() == at.len() && same(p[2..], at[2..]) && same(p[..2], home[..2]) }
+    same(p, at)
 }
 
 /// The rule for one path on its own, if there is one.
 priv fn rule_for(p: [u8], home: str) -> Option<u64> {
     let slash = p.len()
-    while slash > 0 && p[slash - 1] != '/' { slash -= 1 }
+    while slash > 0 && !is_sep(p[slash - 1]) { slash -= 1 }
     let name = p[slash..]
     let ext = extension(name)
     for i in 0..RULES.len() {
         let a: [u8] = RULES[i].at
-        let hit = if a[0] == '/' || a[0] == '~' { names_place(RULES[i].at, home, p) }
+        let hit = if is_place(a) { names_place(a, home, p) }
             else if a[0] == '*' { ext.len() + 2 == a.len() && std.bytes.eq(a[2..], ext) }
-            else { std.bytes.eq(name, a) }
+            else { same(name, a) }
         if hit { return .Some(i) }
     }
     .None
@@ -197,7 +263,7 @@ pub fn look_up(path: [u8], home: str) -> Note {
             if applies {
                 if note.rule is .None && (first || RULES[i].guard != .Normal) { note.rule = .Some(i); note.exact = first }
                 let a: [u8] = RULES[i].at
-                let known_place = a[0] == '/' || a[0] == '~'
+                let known_place = is_place(a)
                 if RULES[i].guard > note.guard && !(settled && RULES[i].guard == .Managed) { note.guard = RULES[i].guard; note.because = .Some(i) }
                 // A cache at a known place is one even inside a folder an app manages.
                 if known_place && note.guard == .Rebuild { settled = true }
@@ -206,7 +272,7 @@ pub fn look_up(path: [u8], home: str) -> Note {
         // `/usr/local` and other people's folders inside a guarded one start afresh.
         if std.bytes.eq(path[..end], b"/usr/local") { break }
         first = false
-        while end > 0 && path[end - 1] != '/' { end -= 1 }
+        while end > 0 && !is_sep(path[end - 1]) { end -= 1 }
         if end > 1 { end -= 1 } else if end == 1 { if path.len() == 1 { break }; end = 0 }
     }
     // The top folders of a volume or of another account.
@@ -215,6 +281,7 @@ pub fn look_up(path: [u8], home: str) -> Note {
 }
 
 priv fn is_account_or_volume(p: [u8]) -> bool {
+    if WINDOWS { return is_top(p) || (is_top(parent_path(parent_path(p))) && under(p[2..], "/Users")) }
     for top in ["/Users/", "/Volumes/"] {
         if p.len() > top.len() && std.bytes.eq(p[..top.len()], top) && p.find_byte(top.len(), p.len(), '/') == p.len() { return true }
     }
@@ -235,9 +302,8 @@ pub fn look_inside(t: bdu.Tree, id: bdu.NodeId, home: str) -> Inside {
     let top = path_bytes(t, id)
     for r in RULES {
         let a: [u8] = r.at
-        if r.guard < Guard.Managed || !(a[0] == '/' || a[0] == '~') { continue }
-        let full = std.bytes.Bytes.new()
-        if a[0] == '~' { full.push_str(home); full.push_bytes(a[1..]) } else { full.push_bytes(a) }
+        if r.guard < Guard.Managed || !is_place(a) { continue }
+        let full = place_of(a, home)
         if full.len() > top.len() && under(full.view_of(), top.view_of()) && find(t, full.view_of()) is .Some(_) { note_inside(mut out, r) }
     }
     let stack: Vec<bdu.NodeId> = [id]

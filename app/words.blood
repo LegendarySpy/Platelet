@@ -1,0 +1,12 @@
+/// What each system calls things.
+namespace plat.app
+
+pub const OS: str = if plat.WINDOWS { "Windows" } else { "macOS" }
+pub const COMPUTER: str = if plat.WINDOWS { "PC" } else { "Mac" }
+pub const TRASH: str = if plat.WINDOWS { "Recycle Bin" } else { "Trash" }
+pub const REVEAL: str = if plat.WINDOWS { "Show in File Explorer" } else { "Reveal in Finder" }
+pub const INFO: str = if plat.WINDOWS { "Properties" } else { "Get Info" }
+pub const HOME: str = if plat.WINDOWS { "User Folder" } else { "Home" }
+pub const SCAN_HOME: str = if plat.WINDOWS { "Scan User Folder" } else { "Scan Home Folder" }
+pub const STORAGE: str = if plat.WINDOWS { "Storage" } else { "Storage and Snapshots" }
+pub const CLOUD: str = if plat.WINDOWS { "OneDrive" } else { "iCloud" }

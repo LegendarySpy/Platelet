@@ -51,7 +51,7 @@ test "a damaged file is refused, never trusted" {
 }
 
 test "hard links keep one owner through a save" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders } {
         let tmp = std.test.TempDir.with_prefix("plat")?
         defer std.test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?

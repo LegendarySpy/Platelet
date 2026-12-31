@@ -8,7 +8,7 @@ fn ms(from: u64) -> str {
 
 /// `bench FOLDER [SKIP...]` scans FOLDER the way the window does, then times everything after it.
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders } {
         let args = std.os.args()
         if args.is_empty() { std.sys.Stdio.eprintln("usage: bench FOLDER"); return 2 }
         let path = std.bytes.Bytes.new()
