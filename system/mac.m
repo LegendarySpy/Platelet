@@ -2,7 +2,9 @@
 // an event and writes one byte to a pipe the window already waits on, so an idle app stays asleep.
 #import <AppKit/AppKit.h>
 #import <CoreServices/CoreServices.h>
+#import <CommonCrypto/CommonDigest.h>
 #import <Quartz/Quartz.h>
+#import <Security/Security.h>
 #include <fcntl.h>
 #include <sys/attr.h>
 #include <sys/mount.h>
@@ -22,6 +24,8 @@ enum {
     EV_SNAPSHOTS,
     EV_CONTAINER,
     EV_MOUNTS,
+    EV_LATEST,
+    EV_INSTALLED,
 };
 
 @interface PlatEvent : NSObject
@@ -281,7 +285,6 @@ static void build_menu_bar(NSString *spec) {
     NSMenuItem *about = [[NSMenuItem alloc] initWithTitle:[@"About " stringByAppendingString:NSProcessInfo.processInfo.processName]
                                                    action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
     [app insertItem:about atIndex:0];
-    [app insertItem:NSMenuItem.separatorItem atIndex:1];
 }
 
 void plat_menu_state(uint64_t enabled, uint64_t checked) { g_enabled = enabled; g_checked = checked; }
@@ -793,6 +796,84 @@ uint64_t plat_journal(const uint8_t *path, size_t n, uint64_t *hi, uint64_t *lo)
     memcpy(lo, (const uint8_t *)&b + 8, 8);
     CFRelease(id);
     return FSEventsGetCurrentEventId();
+}
+
+#pragma mark - Updates
+
+size_t plat_version(void) {
+    return answer([NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"" dataUsingEncoding:NSUTF8StringEncoding]);
+}
+
+void plat_check_update(bool asked) {
+    NSURL *url = [NSURL URLWithString:@"https://api.github.com/repos/LegendarySpy/Platelet/releases/latest"];
+    NSURLRequest *request = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:10];
+    [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        (void)error;
+        post_event(EV_LATEST, asked, 0, 0, 0, ((NSHTTPURLResponse *)response).statusCode == 200 ? data : nil);
+    }] resume];
+}
+
+static bool run(NSString *tool, NSArray<NSString *> *arguments) {
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:tool];
+    task.arguments = arguments;
+    task.standardOutput = task.standardError = NSFileHandle.fileHandleWithNullDevice;
+    if (![task launchAndReturnError:nil]) return false;
+    [task waitUntilExit];
+    return task.terminationStatus == 0;
+}
+
+// Whether an app is whole and signed by the developer who signed this one. A copy built without a
+// developer's signature matches only itself.
+static bool same_signer(NSURL *app) {
+    SecCodeRef me = NULL;
+    SecStaticCodeRef mine = NULL, theirs = NULL;
+    SecRequirementRef same = NULL;
+    bool ok = SecCodeCopySelf(kSecCSDefaultFlags, &me) == errSecSuccess && SecCodeCopyStaticCode(me, kSecCSDefaultFlags, &mine) == errSecSuccess
+        && SecCodeCopyDesignatedRequirement(mine, kSecCSDefaultFlags, &same) == errSecSuccess
+        && SecStaticCodeCreateWithPath((__bridge CFURLRef)app, kSecCSDefaultFlags, &theirs) == errSecSuccess
+        && SecStaticCodeCheckValidity(theirs, kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode, same) == errSecSuccess;
+    if (me) CFRelease(me);
+    if (mine) CFRelease(mine);
+    if (theirs) CFRelease(theirs);
+    if (same) CFRelease(same);
+    return ok;
+}
+
+// Swaps this app for the one in a disk image.
+static bool replace_self(NSData *image) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSURL *here = NSBundle.mainBundle.bundleURL;
+    NSURL *folder = [files URLForDirectory:NSItemReplacementDirectory inDomain:NSUserDomainMask appropriateForURL:here create:YES error:nil];
+    if (!folder) return false;
+    NSURL *packed = [folder URLByAppendingPathComponent:@"Platelet.dmg"], *disk = [folder URLByAppendingPathComponent:@"disk"], *fresh = [folder URLByAppendingPathComponent:@"Platelet.app"];
+    bool done = [image writeToURL:packed atomically:NO]
+        && run(@"/usr/bin/hdiutil", @[@"attach", @"-nobrowse", @"-readonly", @"-noautoopen", @"-mountpoint", disk.path, packed.path]);
+    if (done) {
+        done = run(@"/usr/bin/ditto", @[[disk URLByAppendingPathComponent:@"Platelet.app"].path, fresh.path]);
+        run(@"/usr/bin/hdiutil", @[@"detach", @"-force", disk.path]);
+    }
+    done = done && same_signer(fresh)
+        && [files replaceItemAtURL:here withItemAtURL:fresh backupItemName:nil options:NSFileManagerItemReplacementUsingNewMetadataOnly resultingItemURL:nil error:nil];
+    [files removeItemAtURL:folder error:nil];
+    return done;
+}
+
+void plat_install_update(const uint8_t *url, size_t n, const uint8_t *sha256, size_t sn) {
+    NSString *want = str(sha256, sn);
+    [[NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:str(url, n)] completionHandler:^(NSData *image, NSURLResponse *response, NSError *error) {
+        (void)response; (void)error;
+        uint8_t sum[CC_SHA256_DIGEST_LENGTH];
+        CC_SHA256(image.bytes, (CC_LONG)image.length, sum);
+        NSMutableString *have = [NSMutableString new];
+        for (size_t i = 0; i < sizeof sum; i++) [have appendFormat:@"%02x", sum[i]];
+        post_event(EV_INSTALLED, image && [have isEqual:want] && replace_self(image), 0, 0, 0, nil);
+    }] resume];
+}
+
+void plat_relaunch(void) {
+    NSString *wait = @"while kill -0 $0 2>/dev/null; do sleep 0.1; done; open \"$1\"";
+    [NSTask launchedTaskWithExecutableURL:[NSURL fileURLWithPath:@"/bin/sh"] arguments:@[@"-c", wait, @(getpid()).stringValue, NSBundle.mainBundle.bundlePath] error:nil terminationHandler:nil];
 }
 
 #pragma mark - Odds and ends

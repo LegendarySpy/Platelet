@@ -12,6 +12,8 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <shlwapi.h>
+#include <bcrypt.h>
+#include <urlmon.h>
 #include <atomic>
 #include <cstdint>
 #include <deque>
@@ -24,14 +26,17 @@
 #include <vector>
 
 #pragma comment(lib, "advapi32")
+#pragma comment(lib, "bcrypt")
 #pragma comment(lib, "comctl32")
 #pragma comment(lib, "dwmapi")
 #pragma comment(lib, "gdi32")
 #pragma comment(lib, "ole32")
 #pragma comment(lib, "shell32")
 #pragma comment(lib, "shlwapi")
+#pragma comment(lib, "urlmon")
 #pragma comment(lib, "user32")
 #pragma comment(lib, "uuid")
+#pragma comment(lib, "version")
 
 extern "C" {
 void blood_win_wake_ui(void);
@@ -43,7 +48,7 @@ uint32_t plat_no_titlebar(void *, float, uint32_t, const float *, uint32_t) { re
 #pragma comment(linker, "/alternatename:blood_win_wake_ui=plat_no_wake")
 #pragma comment(linker, "/alternatename:blood_win_set_titlebar=plat_no_titlebar")
 
-enum { EV_COMMAND = 1, EV_CONTEXT, EV_DRAG_ENDED = 4, EV_CHANGED, EV_LOOK, EV_PICKED, EV_ANSWER, EV_CONTAINER = 10, EV_MOUNTS };
+enum { EV_COMMAND = 1, EV_CONTEXT, EV_DRAG_ENDED = 4, EV_CHANGED, EV_LOOK, EV_PICKED, EV_ANSWER, EV_CONTAINER = 10, EV_MOUNTS, EV_LATEST, EV_INSTALLED };
 enum { GO_BACK = 2001, GO_FORWARD };
 
 struct Event { int64_t kind = 0, a = 0, b = 0; double x = 0, y = 0; std::string text = {}; };
@@ -956,6 +961,82 @@ uint64_t plat_journal(const uint8_t *path, size_t n, uint64_t *hi, uint64_t *lo)
 }
 
 #pragma endregion
+#pragma region Updates
+
+static std::wstring own_path() {
+    std::wstring me(32768, 0);
+    me.resize(GetModuleFileNameW(nullptr, me.data(), (DWORD)me.size()));
+    return me;
+}
+
+static bool fetch(const std::wstring &url, const std::wstring &to) { return SUCCEEDED(URLDownloadToFileW(nullptr, url.c_str(), to.c_str(), 0, nullptr)); }
+
+static std::string contents(const std::wstring &path) {
+    std::string all;
+    Handle f(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+    LARGE_INTEGER size;
+    DWORD got = 0;
+    if (!f || !GetFileSizeEx(f.h, &size) || size.QuadPart > 1 << 28) return all;
+    all.resize((size_t)size.QuadPart);
+    if (!ReadFile(f.h, all.data(), (DWORD)all.size(), &got, nullptr) || got != all.size()) all.clear();
+    return all;
+}
+
+static std::string sha256(std::string &file) {
+    uint8_t sum[32];
+    std::string hex;
+    if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, (PUCHAR)file.data(), (ULONG)file.size(), sum, sizeof sum)) return hex;
+    for (uint8_t b : sum) for (int n : {b >> 4, b & 15}) hex += "0123456789abcdef"[n];
+    return hex;
+}
+
+size_t plat_version(void) {
+    std::wstring me = own_path();
+    std::vector<char> info(GetFileVersionInfoSizeW(me.c_str(), nullptr));
+    VS_FIXEDFILEINFO *v;
+    UINT n;
+    if (info.empty() || !GetFileVersionInfoW(me.c_str(), 0, (DWORD)info.size(), info.data()) || !VerQueryValueW(info.data(), L"\\", (void **)&v, &n)) return answer("");
+    std::string s = std::to_string(HIWORD(v->dwProductVersionMS)) + "." + std::to_string(LOWORD(v->dwProductVersionMS));
+    if (WORD patch = HIWORD(v->dwProductVersionLS)) s += "." + std::to_string(patch);
+    return answer(s);
+}
+
+void plat_check_update(bool asked) {
+    aside([asked] {
+        // What an update left behind, once the version it replaced has had time to go.
+        std::wstring old = own_path() + L".old";
+        for (int i = 0; i < 20 && !DeleteFileW(old.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND; i++) Sleep(100);
+        wchar_t dir[MAX_PATH], file[MAX_PATH];
+        std::string found;
+        if (GetTempPathW(MAX_PATH, dir) && GetTempFileNameW(dir, L"plt", 0, file)) {
+            if (fetch(L"https://api.github.com/repos/LegendarySpy/Platelet/releases/latest", file)) found = contents(file);
+            DeleteFileW(file);
+        }
+        post_event({EV_LATEST, asked, 0, 0, 0, found});
+    });
+}
+
+// A running program cannot be overwritten, but it can be renamed.
+void plat_install_update(const uint8_t *url, size_t n, const uint8_t *want, size_t wn) {
+    aside([url = wide(url, n), want = std::string((const char *)want, wn)] {
+        std::wstring me = own_path(), fresh = me + L".new", old = me + L".old";
+        std::string file = fetch(url, fresh) ? contents(fresh) : "";
+        bool done = !file.empty() && sha256(file) == want && MoveFileExW(me.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING);
+        if (done && !MoveFileExW(fresh.c_str(), me.c_str(), 0)) {
+            MoveFileExW(old.c_str(), me.c_str(), 0);
+            done = false;
+        }
+        DeleteFileW(fresh.c_str());
+        post_event({EV_INSTALLED, done});
+    });
+}
+
+void plat_relaunch(void) {
+    save_place();
+    ShellExecuteW(nullptr, L"open", own_path().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+#pragma endregion
 #pragma region Odds and ends
 
 size_t plat_setting(const uint8_t *key, size_t n) {
@@ -1001,9 +1082,7 @@ size_t plat_icon(const uint8_t *path, size_t n, bool folder, bool own, size_t px
 
 // Opens the app again as administrator. Answers false when that was declined.
 bool plat_elevate(void) {
-    wchar_t me[MAX_PATH];
-    GetModuleFileNameW(nullptr, me, MAX_PATH);
-    return (INT_PTR)ShellExecuteW(g_window, L"runas", me, nullptr, nullptr, SW_SHOWNORMAL) > 32;
+    return (INT_PTR)ShellExecuteW(g_window, L"runas", own_path().c_str(), nullptr, nullptr, SW_SHOWNORMAL) > 32;
 }
 
 bool plat_elevated(void) { return IsUserAnAdmin(); }

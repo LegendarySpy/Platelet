@@ -350,6 +350,9 @@ fn foot(s: State, mut v: ui.View<Msg>) {
         }
         v.space()
         state_text(s, mut v, quiet)
+        if s.release is .Some(r) {
+            if s.installing { v.text("installing", "Installing Platelet ${r.version}\u{2026}", quiet) } else { link(s, mut v, "update", "Update to ${r.version}", .Install) }
+        }
     }
 }
 

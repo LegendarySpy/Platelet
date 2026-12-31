@@ -37,6 +37,8 @@ pub enum Msg {
     Escape
     SaveMore
     Refresh
+    LookForUpdate
+    Install
     Closed
 }
 
@@ -119,6 +121,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { plat.
             rearrange = true
             relist = true
         }
+        .LookForUpdate => { if !s.installing { plat.system.check_update(false) }; return }
+        .Install => { install(mut s); return }
         .SaveMore => { save_more(mut s); return }
         .Refresh => { if now - s.moved_ns > 3_000_000_000 { apply_changes(mut s) }; return }
         .Closed => { quit(mut s); return }
@@ -243,6 +247,8 @@ fn happened(mut s: State, move e: plat.system.Event, mut cmds: ui.Cmds<Msg>) nee
                     } else { moved_on(mut s, path) }
                     .FullAccess => if plat.WINDOWS { if plat.system.elevate() { quit(mut s) } } else { plat.system.open_link("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") }
                     .Forget => forget(mut s)
+                    .Update => install(mut s)
+                    .Download => plat.system.open_link(plat.DOWNLOADS)
                     .Nothing => ()
                 }
             }
@@ -254,8 +260,36 @@ fn happened(mut s: State, move e: plat.system.Event, mut cmds: ui.Cmds<Msg>) nee
             s.snapshots_known = .Some(known || s.snapshots_known == .Some(true))
         }
         .Container { volumes, .. } => { s.shared = volumes }
+        .Latest { asked, answer } => heard(mut s, asked, answer)
+        .Installed(done) => {
+            s.installing = false
+            if done { plat.system.relaunch(); quit(mut s); return }
+            s.ask_id += 1
+            s.ask = .Download
+            plat.system.ask("Platelet couldn\u{2019}t update itself.", "You can download the new version instead.", "Open Download Page", s.ask_id)
+        }
         .Mounts => { s.volumes = plat.system.volumes(); if s.disk >= s.volumes.len() { s.disk = 0 } }
     }
+}
+
+/// What GitHub said about the latest release. Only someone who asked is told in a window.
+fn heard(mut s: State, asked: bool, answer: str) needs { plat.system.Native } {
+    if s.installing { return }
+    let mine = plat.system.version()
+    if answer != "" { s.release = plat.newer_release(answer, mine) }
+    if !asked { return }
+    if answer == "" { plat.system.ask("Platelet couldn\u{2019}t check for updates.", "Check your internet connection and try again.", "", 0); return }
+    let .Some(r) = s.release else { plat.system.ask("Platelet is up to date.", "You have version $mine.", "", 0); return }
+    s.ask_id += 1
+    s.ask = .Update
+    plat.system.ask("Platelet ${r.version} is available.", "You have version $mine. Platelet reopens when the update is done.", "Update", s.ask_id)
+}
+
+fn install(mut s: State) needs { plat.system.Native } {
+    let .Some(r) = s.release else { return }
+    if s.installing { return }
+    s.installing = true
+    plat.system.install_update(r.url, r.sha256)
 }
 
 /// A number from a menu: a command or a file kind to filter by.
@@ -320,6 +354,7 @@ fn act(mut s: State, a: Act, mut cmds: ui.Cmds<Msg>) needs { plat.system.Native,
             s.ask = .Forget
             plat.system.ask("Forget saved scans?", "Platelet keeps the names, sizes and dates it found so a folder opens at once next time. Your files are not touched.", "Forget", s.ask_id)
         }
+        .CheckUpdate => plat.system.check_update(true)
         .Settings => if s.manager is .Some((opens, _)) { if is_settings(opens) { plat.system.open_link(opens) } else { plat.system.open_app(opens) } }
         .AllSizes | .Over10M | .Over100M | .Over1G | .Under1M => { set_size(mut s.query, a); find(mut s) }
         .AnyAge | .ThisWeek | .ThisMonth | .ThisYear | .OverYear => { set_age(mut s.query, a); find(mut s) }

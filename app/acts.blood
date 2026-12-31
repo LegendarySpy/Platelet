@@ -15,13 +15,15 @@ pub enum Act {
     AnyAge, ThisWeek, ThisMonth, ThisYear, OverYear
     Settings
     Bigger, Smaller, Whole
+    CheckUpdate
 }
 
-pub const ACTS: [Act; 48] = [
+pub const ACTS: [Act; 49] = [
     .None, .ScanFolder, .ScanHome, .Rescan, .RescanAll, .Stop, .Back, .Forward, .Up, .ZoomIn, .OpenItem, .Reveal, .QuickLook, .GetInfo, .CopyFile, .CopyPath
     .RescanFolder, .Trash, .PutBack, .Find, .Isolate, .ClearFilters, .ShowSide, .ShowInfo, .ShowLegend, .ByKind, .ByFolder, .ByAge, .ByGuard
-    .Snapshots, .DiskUtility, .TimeMachine, .KeepIndex, .ForgetIndex, .AllSizes, .Over10M, .Over100M, .Over1G, .Under1M, .AnyAge, .ThisWeek, .ThisMonth, .ThisYear, .OverYear, .Settings, .Bigger, .Smaller, .Whole
+    .Snapshots, .DiskUtility, .TimeMachine, .KeepIndex, .ForgetIndex, .AllSizes, .Over10M, .Over100M, .Over1G, .Under1M, .AnyAge, .ThisWeek, .ThisMonth, .ThisYear, .OverYear, .Settings, .Bigger, .Smaller, .Whole, .CheckUpdate
 ]
+const CHECK_UPDATE: str = "Check for Updates\u{2026}"
 /// Menu numbers past the commands stand for the file kinds.
 pub const KIND_TAG: u64 = 100
 
@@ -39,6 +41,7 @@ pub fn State.can(s: State, a: Act) -> bool {
     match a {
         .None => false
         .ScanFolder | .ScanHome | .ShowSide | .KeepIndex | .Snapshots | .DiskUtility | .TimeMachine | .Settings | .ForgetIndex => true
+        .CheckUpdate => !s.installing
         .Find => !(s.phase is .Empty)
         .Rescan | .RescanAll => !s.scanning() && !(s.phase is .Empty)
         .Stop => s.scanning()
@@ -101,6 +104,12 @@ priv fn mark(mut out: str, text: str) { out.push("0\t\t$text\t\n") }
 /// a search field being typed in keeps it.
 pub fn menu_bar() -> str {
     let m = ""
+    if !plat.WINDOWS {
+        mark(mut m, ">App")
+        line(mut m, .CheckUpdate, CHECK_UPDATE, "")
+        mark(mut m, "-")
+        mark(mut m, "<")
+    }
     mark(mut m, ">File")
     line(mut m, .ScanFolder, "Scan Folder\u{2026}", "@$$o")
     line(mut m, .ScanHome, SCAN_HOME, "@$$h")
@@ -148,6 +157,10 @@ pub fn menu_bar() -> str {
     line(mut m, .Up, "Enclosing Folder", "!@up")
     line(mut m, .ZoomIn, "Zoom Into Folder", "!@down")
     mark(mut m, "<")
+    if plat.WINDOWS {
+        mark(mut m, "-")
+        line(mut m, .CheckUpdate, CHECK_UPDATE, "")
+    }
     m
 }
 

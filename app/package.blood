@@ -12,7 +12,7 @@ Package {
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "motion", source: .Blood }
     ]
-    version: "1.0.0"
+    version: "1.1.0"
     windows: Windows { icon: "icon/Platelet.ico", product: "Platelet", description: "Platelet" }
     ffi: Ffi {}
 }

@@ -36,6 +36,10 @@ pub extern service Native {
     fn setting(key: [u8]) -> u64 = "plat_setting"
     fn set_setting(key: [u8], value: [u8]) = "plat_set_setting"
     fn exit() = "plat_exit"
+    fn version() -> u64 = "plat_version"
+    fn check_update(asked: bool) = "plat_check_update"
+    fn install_update(url: [u8], sha256: [u8]) = "plat_install_update"
+    fn relaunch() = "plat_relaunch"
     @target(os: "windows")
     fn take_news() -> bool = "plat_take_news"
     @target(os: "windows")
@@ -69,6 +73,10 @@ pub enum Event {
     Snapshots { device: str, known: bool, all: Vec<Snapshot> }
     Container { device: str, capacity: u64, free: u64, volumes: Vec<Used> }
     Mounts
+    /// GitHub's answer about the latest release, empty when it could not be reached.
+    Latest { asked: bool, answer: str }
+    /// A download took this app's place, or could not.
+    Installed(bool)
 }
 
 /// How the system wants the app to look.
@@ -194,6 +202,8 @@ pub fn next() -> Option<Event> needs { Native } {
             .Some(.Container { device: f[0].clone(), capacity: number(f[1]), free: number(f[2]), volumes })
         }
         11 => .Some(.Mounts)
+        12 => .Some(.Latest { asked: n[1] == 1, answer: std.text.from_utf8_lossy(text.view_of()) })
+        13 => .Some(.Installed(n[1] == 1))
         _ => .None
     }
 }
@@ -310,6 +320,18 @@ pub fn set_setting(key: str, value: str) needs { Native } { Native.set_setting(k
 
 /// Ends the app now, even while a read is stuck on a dead volume.
 pub fn exit() needs { Native } { Native.exit() }
+
+/// This app's version, or nothing when it runs outside its bundle.
+pub fn version() -> str needs { Native } { std.text.from_utf8_lossy(taken(Native.version()).view_of()) }
+
+/// Asks GitHub about the latest release, answered by `Event.Latest`.
+pub fn check_update(asked: bool) needs { Native } { Native.check_update(asked) }
+
+/// Downloads a release and puts it in this app's place, answered by `Event.Installed`.
+pub fn install_update(url: str, sha256: str) needs { Native } { Native.install_update(url, sha256) }
+
+/// Opens the app again once this one has gone.
+pub fn relaunch() needs { Native } { Native.relaunch() }
 
 /// Whether anything has happened since this was last asked, on Windows. A Mac watches a pipe.
 pub fn take_news() -> bool needs { Native } { if std.os.target_os() == 2u8 { Native.take_news() } else { false } }

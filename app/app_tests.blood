@@ -235,6 +235,19 @@ test "a long name breaks where it reads best" {
     assert e.len() > 3 && "$e$f" == "Abcdefghijklmnop"
 }
 
+test "a newer version is offered, and stays when the next look fails" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders, plat.system.Native } {
+        let s = plat.app.fresh_state(false, "/nobody", "/nobody", -1)
+        s.release = .Some(plat.Release { version: "9.0", url: "", sha256: "" })
+        plat.app.heard(mut s, false, "")
+        assert s.release is .Some(_) && s.ask is .Nothing
+        plat.app.heard(mut s, false, "{}")
+        assert s.release is .None && !s.installing
+        send(mut s, .Install)
+        assert !s.installing
+    }
+}
+
 test "a mouse wheel zooms, the middle button moves the zoomed map, and neither changes what is selected" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders, plat.system.Native } {
         let tmp = std.test.TempDir.with_prefix("plat")?

@@ -1,0 +1,49 @@
+/// Finding out about newer versions of Platelet.
+namespace plat
+
+const REPO: str = "https://github.com/LegendarySpy/Platelet"
+pub const DOWNLOADS: str = "$REPO/releases/latest"
+const FILE: str = if WINDOWS { "Platelet.exe" } else { "Platelet.dmg" }
+
+@derive(std.Json)
+struct Asset { name: str, digest: Option<str>, browser_download_url: str }
+
+@derive(std.Json)
+struct Answer { tag_name: str, assets: Vec<Asset> }
+
+/// A newer version, and the file it comes in.
+pub struct Release { pub version: str, pub url: str, pub sha256: str }
+
+/// `1.2` and `1.2.0` are the same version.
+priv fn numbers(version: str) -> Option<[u64; 3]> {
+    let out: [u64; 3] = [0, 0, 0]
+    let n: u64 = 0
+    for part in version.split(".") {
+        if n == 3 { return .None }
+        out[n] = try { std.text.parse_u64(part)? } catch { _ => return .None }
+        n += 1
+    }
+    .Some(out)
+}
+
+pub fn is_newer(a: str, b: str) -> bool {
+    let .Some(x) = numbers(a) else { return false }
+    let .Some(y) = numbers(b) else { return false }
+    for i in 0..3 { if x[i] != y[i] { return x[i] > y[i] } }
+    false
+}
+
+/// The release in GitHub's answer about the latest one, when it is newer than `current`. Without
+/// GitHub's checksum for its file there is nothing to install.
+pub fn newer_release(answer: str, current: str) -> Option<Release> {
+    let latest = try { std.json.decode<Answer>(answer)? } catch { _ => return .None }
+    if !latest.tag_name.starts_with("v") { return .None }
+    let version = latest.tag_name[1..latest.tag_name.len()].clone()
+    if !is_newer(version, current) { return .None }
+    for a in latest.assets {
+        let digest = a.digest ?? ""
+        if a.name != FILE || !digest.starts_with("sha256:") || !a.browser_download_url.starts_with("$REPO/releases/download/") { continue }
+        return .Some(Release { version, url: a.browser_download_url.clone(), sha256: digest[7..digest.len()].clone() })
+    }
+    .None
+}

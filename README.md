@@ -9,6 +9,8 @@ Boxes scale with file size. Find something you don't need and drag it to the Tra
 
 If you want it to see everything, give it Full Disk Access in System Settings on a Mac, or run it as administrator on Windows.
 
+Platelet updates itself. When it opens, and once a day after that, it asks GitHub for the latest version. That is all it goes online for, and nothing about you or your files is sent.
+
 ## Speed
 
 | | Platelet | Disk Inventory X |

@@ -1,0 +1,23 @@
+namespace plat.release_tests
+
+fn answer(tag: str, url: str, digest: str) -> str {
+    "{\"id\":7,\"tag_name\":\"$tag\",\"author\":{\"login\":\"x\"},\"assets\":[{\"name\":\"other.zip\",\"digest\":null,\"browser_download_url\":\"\"},{\"name\":\"${plat.FILE}\",\"size\":5,\"digest\":$digest,\"browser_download_url\":\"$url\"}]}"
+}
+
+test "later versions are newer" {
+    assert plat.is_newer("1.0.2", "1.0.1") && plat.is_newer("1.10", "1.9.9") && plat.is_newer("2.0", "1.99")
+    assert !plat.is_newer("1.1", "1.1.0") && !plat.is_newer("1.1.0", "1.1") && !plat.is_newer("1.0", "1.1")
+    assert !plat.is_newer("1.2", "") && !plat.is_newer("x.y", "1.0") && !plat.is_newer("1.2.3.4", "1.0")
+}
+
+test "a newer release needs its file, a checksum and this project's address" {
+    let url = "https://github.com/LegendarySpy/Platelet/releases/download/v1.2/${plat.FILE}"
+    let r = plat.newer_release(answer("v1.2", url, "\"sha256:ab12\""), "1.1").get()?
+    assert r.version == "1.2" && r.url == url && r.sha256 == "ab12"
+    assert plat.newer_release(answer("v1.2", url, "\"sha256:ab12\""), "1.2.0") is .None
+    assert plat.newer_release(answer("1.2", url, "\"sha256:ab12\""), "1.1") is .None
+    assert plat.newer_release(answer("v1.2", url, "null"), "1.1") is .None
+    assert plat.newer_release(answer("v1.2", url, "\"md5:ab12\""), "1.1") is .None
+    assert plat.newer_release(answer("v1.2", "https://example.com/${plat.FILE}", "\"sha256:ab12\""), "1.1") is .None
+    assert plat.newer_release("<html>", "1.1") is .None && plat.newer_release("", "1.1") is .None
+}

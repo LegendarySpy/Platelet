@@ -8,7 +8,7 @@ Package {
         macos: Link {
             c_sources: ["mac.m"]
             c_flags: ["-fobjc-arc", "-Wall", "-Wextra"]
-            frameworks: ["AppKit", "CoreServices", "Foundation", "Quartz"]
+            frameworks: ["AppKit", "CoreServices", "Foundation", "Quartz", "Security"]
         }
         windows: Link {
             c_sources: ["win.cpp"]

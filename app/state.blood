@@ -66,6 +66,8 @@ pub enum Ask {
     Trash { path: std.bytes.Bytes, want: plat.system.Identity }
     FullAccess
     Forget
+    Update
+    Download
 }
 
 pub struct Trashed { pub was: std.bytes.Bytes, pub now: std.bytes.Bytes }
@@ -159,6 +161,9 @@ pub struct State {
     pub menu_at: Option<(f32, f32)> = .None
     pub ask: Ask = .Nothing
     pub ask_id: u64 = 0
+    /// A newer version, and whether it is being installed.
+    pub release: Option<plat.Release> = .None
+    pub installing: bool = false
     pub trashed: Vec<Trashed> = []
     pub notice: str = ""
 

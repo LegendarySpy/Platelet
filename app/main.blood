@@ -28,6 +28,7 @@ fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     if s.menu_at is .Some(_) { sh.every("menu", std.time.millis(5), .OpenMenu) }
     if s.map.aim is .Some(_) { sh.every("zoom", std.time.millis(8), .Zoom) }
     if s.saver is .Some(_) { sh.every("save", std.time.millis(30), .SaveMore) }
+    sh.every("update", std.time.seconds(86_400), .LookForUpdate)
     if !s.changed.is_empty() || s.missed { sh.every("changes", std.time.seconds(10), .Refresh) }
 }
 
@@ -123,6 +124,7 @@ fn run(mut s: State, a: Lane, b: Lane) needs { ui.WindowHost, plat.system.Native
         }
         if adopted { continue }
         adopted = plat.system.adopt(menu_bar())
+        plat.system.check_update(false)
         if first != "" { show_root(mut s, bytes_of(first)) }
         a.give(s.gen, mut s.to_scan)
         b.give(s.side_gen, mut s.to_look)
