@@ -244,8 +244,16 @@ static void keep_square(HWND w) {
     DeleteObject(cut);
 }
 
+static bool g_touchpad;
+
 static LRESULT CALLBACK on_message(HWND w, UINT m, WPARAM a, LPARAM b) {
     switch (m) {
+    case WM_MOUSEWHEEL:
+    case WM_MOUSEHWHEEL: {
+        INPUT_MESSAGE_SOURCE from = {};
+        g_touchpad = GetCurrentInputMessageSource(&from) && from.deviceType == IMDT_TOUCHPAD;
+        break;
+    }
     case WM_RBUTTONDOWN:
         SetFocus(w);
         return 0;
@@ -293,6 +301,8 @@ static void restore_place(void) {
 extern "C" {
 
 int64_t plat_look(void) { return look(); }
+
+bool plat_touchpad(void) { return g_touchpad; }
 
 // Takes over the window once the toolkit has opened it. The commands stay in a menu of the
 // window's own, since Windows has no menu bar.

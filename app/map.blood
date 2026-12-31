@@ -4,12 +4,17 @@ namespace plat.app
 
 pub struct Label { pub at: ui.Rect, pub text: str, pub font: ui.Font, pub color: ui.Color }
 
+@derive(Copy)
+pub struct Grip { pub x: f32, pub y: f32, pub moving: bool = false, pub was: Option<plat.Place> }
+
 /// What the map draws and what it was made from.
 pub struct Treemap {
     pub lay: plat.Layout
     pub view: plat.View = plat.View {}
     /// The zoom a key asked for, reached over a few frames around a point of the map.
     pub aim: Option<(f64, f32, f32)> = .None
+    /// The point is the mouse's.
+    pub aim_mouse: bool = false
     pub tris: Vec<ui.engine.TriInst> = []
     pub labels: Vec<Label> = []
     pub rev: u64 = 0

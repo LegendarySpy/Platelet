@@ -138,6 +138,9 @@ pub struct State {
     pub hover: Option<u32> = .None
     /// Where the pointer went down on something that can be dragged.
     pub held: Option<(f32, f32)> = .None
+    /// Where the mouse has hold of a zoomed map to move it, whether it has moved, and what was
+    /// selected before.
+    pub grip: Option<Grip> = .None
     pub map: Treemap
 
     pub open: Map<u32, bool>

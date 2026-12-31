@@ -43,6 +43,8 @@ pub extern service Native {
     @target(os: "windows")
     fn icon(path: [u8], folder: bool, own: bool, px: u64, mut out: [u8]) -> u64 = "plat_icon"
     @target(os: "windows")
+    fn touchpad() -> bool = "plat_touchpad"
+    @target(os: "windows")
     fn elevate() -> bool = "plat_elevate"
     @target(os: "windows")
     fn elevated() -> bool = "plat_elevated"
@@ -323,6 +325,12 @@ pub fn icon(path: str, folder: bool, own: bool, px: u64) -> (Vec<u8>, u64) needs
     if std.os.target_os() == 2u8 { side = Native.icon(path, folder, own, px, mut out[..]) }
     out.truncate(side * side * 4)
     (out, side)
+}
+
+/// Whether the last scroll came from a touchpad and not a mouse wheel, on Windows.
+pub fn touchpad() -> bool needs { Native } {
+    if std.os.target_os() == 2u8 { return Native.touchpad() }
+    false
 }
 
 /// Opens the app again as administrator, which on Windows can read every folder.

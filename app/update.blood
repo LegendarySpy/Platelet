@@ -14,6 +14,10 @@ pub enum Msg {
     PressRow { ix: u32, clicks: u32, x: f32, y: f32 }
     /// What was pressed is being dragged.
     DragItem
+    GripMap { x: f32, y: f32 }
+    MoveMap { x: f32, y: f32 }
+    /// A mouse wheel, or two fingers on a touchpad, on Windows.
+    Spin { dx: f32, dy: f32, mods: ui.Mods, x: f32, y: f32 }
     LetGo
     Magnify { by: f32, x: f32, y: f32 }
     Pan { dx: f32, dy: f32, x: f32, y: f32 }
@@ -62,15 +66,29 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { plat.
         .PressMap { cell, clicks, x, y } => {
             s.held = .Some((x, y))
             s.finding = false
+            let was = s.sel
             press(mut s, cell)
+            // In a zoomed map a mouse moves the map, and only what is already selected is dragged out.
+            if plat.WINDOWS && s.map.view.zoom > 1.0 && (s.sel is .None || s.sel != was) { s.held = .None; s.grip = .Some(Grip { x, y, was }) }
             if clicks == 2 { double(mut s) ; rearrange = true }
             relist = true
         }
         .DragItem => { s.held = .None; drag(s); return }
+        .GripMap { x, y } => { if s.map.view.zoom > 1.0 { s.grip = .Some(Grip { x, y, was: s.sel }) }; return }
+        .MoveMap { x, y } => {
+            let .Some(g) = s.grip else { return }
+            if !g.moving && (x - g.x) * (x - g.x) + (y - g.y) * (y - g.y) <= 16.0 { return }
+            if !g.moving && s.sel != g.was { select(mut s, g.was); relist = true }
+            s.map.aim = .None
+            pan(mut s, g.x - x, g.y - y)
+            point_at(mut s, x, y)
+            s.grip = .Some(Grip { x, y, moving: true, ..g })
+        }
+        .Spin { dx, dy, mods, x, y } => { spin(mut s, dx, dy, mods, x, y); return }
         .Magnify { by, x, y } => { s.map.aim = .None; magnify(mut s, factor(by), x, y); point_at(mut s, x, y); return }
         .Pan { dx, dy, x, y } => { s.map.aim = .None; pan(mut s, dx, dy); point_at(mut s, x, y); return }
-        .Zoom => { zoom_on(mut s); return }
-        .LetGo => { s.held = .None; return }
+        .Zoom => { let at = s.map.aim; zoom_on(mut s); if s.map.aim_mouse && at is .Some((_, x, y)) { point_at(mut s, x, y) }; return }
+        .LetGo => { s.held = .None; s.grip = .None; return }
         .PressRow { ix, clicks, x, y } => { s.held = if s.rows[ix.to_u64()] is .Item { .. } { .Some((x, y)) } else { .None }; s.finding = false; press_row(mut s, ix.to_u64(), clicks); rearrange = true; relist = true }
         .Turn { ix } => { turn(mut s, ix.to_u64()); relist = true }
         .ScrollSide { by } => { s.scroll += by; clamp_scroll(mut s); return }
@@ -151,6 +169,24 @@ fn pinch(mut s: State, by: f32, began: bool, x: f32, y: f32) -> bool {
 
 fn aimed(s: State) -> f64 { match s.map.aim { .Some((zoom, _, _)) => zoom, .None => s.map.view.zoom } }
 
+/// A wheel zooms around the mouse, and with Shift goes sideways. Two fingers move the map, and pinching
+/// arrives as scrolling with Ctrl.
+fn spin(mut s: State, dx: f32, dy: f32, mods: ui.Mods, x: f32, y: f32) needs { plat.system.Native } {
+    let m = s.areas().map
+    let fingers = plat.system.touchpad()
+    if dy != 0.0 && !mods.shift && (mods.cmd || !fingers) {
+        if fingers { s.map.aim = .None; magnify(mut s, factor(-dy / 100.0), x, y); point_at(mut s, x, y); return }
+        let step = if dy > 300.0 { 3.0 } else if dy < -300.0 { -3.0 } else { dy / 100.0 }
+        s.map.aim = .Some((plat.View { zoom: aimed(s) * std.f32.pow(1.3, -step).to_f64(), ..s.map.view }.kept(m.w, m.h).zoom, x, y))
+        s.map.aim_mouse = true
+        if s.system.still { zoom_on(mut s); point_at(mut s, x, y) }
+    } else {
+        s.map.aim = .None
+        if mods.shift { pan(mut s, dx + dy, 0.0) } else { pan(mut s, dx, dy) }
+        point_at(mut s, x, y)
+    }
+}
+
 /// Starts toward a zoom around the selected cell, or the middle of what shows.
 fn aim(mut s: State, zoom: f64) {
     let m = s.areas().map
@@ -163,6 +199,7 @@ fn aim(mut s: State, zoom: f64) {
         }
     }
     s.map.aim = .Some((plat.View { zoom, ..s.map.view }.kept(m.w, m.h).zoom, x, y))
+    s.map.aim_mouse = false
     if s.system.still { zoom_on(mut s) }
 }
 
