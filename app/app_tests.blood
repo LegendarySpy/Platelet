@@ -50,6 +50,9 @@ fn pick(mut s: plat.app.State, path: str) needs { plat.system.Native } {
     if plat.find(s.g.tree, std.bytes.of_str(path)) is .Some(node) { plat.app.select(mut s, .Some(plat.Place { node })) }
 }
 
+/// The path the app will show, with links followed and Windows' short names written out.
+fn whole(path: str) -> str needs { plat.system.Native } { plat.app.text_of(plat.system.canonical(path) ?? plat.app.bytes_of(path)) }
+
 // Tests write every path with slashes.
 fn slashed(path: str) -> str { path.replace("\\", "/") }
 fn here(s: plat.app.State) -> str { slashed(plat.app.text_of(s.path_of(s.place.node))) }
@@ -61,7 +64,7 @@ test "going in, back, forward and up, and the sidebar follows" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders, plat.system.Native } {
         let tmp = std.test.TempDir.with_prefix("plat")?
         defer std.test.TempDir.close_quiet(move tmp)
-        let root = std.sys.Fs.resolve(tmp.path())?
+        let root = whole(tmp.path())
         sh("mkdir '$root/x' && cd '$root/x' && $MAKE")?
         let top = slashed("$root/x")
         let s = open(top, "$root/none")
@@ -91,7 +94,7 @@ test "what is shown and selected survives a new scan and changed folders" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders, plat.system.Native } {
         let tmp = std.test.TempDir.with_prefix("plat")?
         defer std.test.TempDir.close_quiet(move tmp)
-        let root = std.sys.Fs.resolve(tmp.path())?
+        let root = whole(tmp.path())
         sh("mkdir '$root/x' && cd '$root/x' && $MAKE")?
         let top = slashed("$root/x")
         let s = open(top, "$root/none")
@@ -149,7 +152,7 @@ test "what macOS needs is refused, itself or inside a folder" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders, plat.system.Native } {
         let tmp = std.test.TempDir.with_prefix("plat")?
         defer std.test.TempDir.close_quiet(move tmp)
-        let root = std.sys.Fs.resolve(tmp.path())?
+        let root = whole(tmp.path())
         // A temporary file may go on Windows, but its page file may not, wherever it is.
         let name = if plat.WINDOWS { "pagefile.sys" } else { "three.zip" }
         sh("cd '$root' && $MAKE && mv b/three.zip b/x && mv b/x b/$name")?
@@ -168,7 +171,7 @@ test "a saved place opens again, and a damaged save means a new scan" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders, plat.system.Native } {
         let tmp = std.test.TempDir.with_prefix("plat")?
         defer std.test.TempDir.close_quiet(move tmp)
-        let root = std.sys.Fs.resolve(tmp.path())?
+        let root = whole(tmp.path())
         let index = "$root/index"
         sh("mkdir '$root/x' '$index' && cd '$root/x' && $MAKE")?
         let s = open("$root/x", index)
@@ -201,7 +204,7 @@ test "stopping keeps what was found and says it is not all" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders, plat.system.Native } {
         let tmp = std.test.TempDir.with_prefix("plat")?
         defer std.test.TempDir.close_quiet(move tmp)
-        let root = std.sys.Fs.resolve(tmp.path())?
+        let root = whole(tmp.path())
         sh("cd '$root' && $MAKE")?
         let s = plat.app.fresh_state(false, "/nobody", "$root/none", -1)
         plat.app.show_root(mut s, plat.app.bytes_of(root.replace("/", plat.SEP)))
@@ -236,7 +239,7 @@ test "a mouse wheel zooms, the middle button moves the zoomed map, and neither c
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders, plat.system.Native } {
         let tmp = std.test.TempDir.with_prefix("plat")?
         defer std.test.TempDir.close_quiet(move tmp)
-        let root = std.sys.Fs.resolve(tmp.path())?
+        let root = whole(tmp.path())
         sh("mkdir '$root/x' && cd '$root/x' && $MAKE")?
         let top = slashed("$root/x")
         let s = open(top, "$root/none")
@@ -263,7 +266,7 @@ test "a zoom keeps the point under the fingers, and ends on going elsewhere" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders, plat.system.Native } {
         let tmp = std.test.TempDir.with_prefix("plat")?
         defer std.test.TempDir.close_quiet(move tmp)
-        let root = std.sys.Fs.resolve(tmp.path())?
+        let root = whole(tmp.path())
         sh("mkdir '$root/x' && cd '$root/x' && $MAKE")?
         let top = slashed("$root/x")
         let s = open(top, "$root/none")
@@ -299,7 +302,7 @@ test "scanning again reads what changed, and everything only when macOS cannot s
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, plat.Folders, plat.system.Native } {
         let tmp = std.test.TempDir.with_prefix("plat")?
         defer std.test.TempDir.close_quiet(move tmp)
-        let root = std.sys.Fs.resolve(tmp.path())?
+        let root = whole(tmp.path())
         sh("mkdir '$root/x' && cd '$root/x' && $MAKE")?
         let top = slashed("$root/x")
         let s = open(top, "$root/none")
